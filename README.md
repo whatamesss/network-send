@@ -101,13 +101,33 @@ meson install -C build
 
 The bundle `network-send.lv2/` (the shared library plus its TTL files) is
 installed under `$prefix/$libdir/lv2/` by default. Override the destination
-with `-Dlv2dir=...`, for example to install into a user bundle directory:
+with `-Dlv2dir=...`, for example to install into a user bundle directory.
+
+### Installing for Ardour
+
+All commands below are run from the project root and use relative paths. No
+root privileges are needed for a user-local install.
+
+After building, copy the bundle into `$HOME/.lv2`, which Ardour scans
+automatically:
 
 ```sh
-meson setup build -Dlv2dir="$HOME/.lv2"
-meson compile -C build
-meson test -C build
-meson install -C build
+mkdir -p "$HOME/.lv2/network-send.lv2"
+cp network-send.lv2/manifest.ttl \
+   network-send.lv2/network-send.ttl \
+   build/network-send.so \
+   "$HOME/.lv2/network-send.lv2/"
+ls -l "$HOME/.lv2/network-send.lv2"
+```
+
+Alternatively, have Meson install the bundle directly into the same
+directory:
+
+```sh
+meson setup build-user -Dlv2dir="$HOME/.lv2"
+meson compile -C build-user
+meson test -C build-user
+meson install -C build-user
 ```
 
 A custom compiler can be selected in the usual Meson way, e.g.
