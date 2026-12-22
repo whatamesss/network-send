@@ -86,7 +86,7 @@ done
 printf '\n'
 
 printf '== Running Ardour process ==\n'
-pids=$(ps -eo pid=,comm= 2>/dev/null | awk 'tolower($2) ~ /ardour/ {print $1}')
+pids=$(ps -eo pid=,comm=,args= 2>/dev/null | awk 'tolower($2) ~ /^h?ardour/ || (tolower($2) ~ /^(flatpak|bwrap)$/ && tolower($0) ~ /ardour/) {print $1}')
 if [ -z "$pids" ]; then
     printf 'No running Ardour process found. Run while Ardour is open to inspect its environment.\n'
 else
