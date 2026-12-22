@@ -8,6 +8,15 @@ status=0
 
 printf 'HOME=%s\n' "$HOME"
 printf 'LV2_PATH=%s\n' "${LV2_PATH-<unset>}"
+printf 'XDG_CONFIG_HOME=%s\n' "${XDG_CONFIG_HOME-<unset>}"
+printf 'XDG_DATA_HOME=%s\n' "${XDG_DATA_HOME-<unset>}"
+printf 'Ardour commands: '
+for cmd in ardour ardour8 ardour9; do
+    if path=$(command -v "$cmd" 2>/dev/null); then
+        printf '%s=%s ' "$cmd" "$path"
+    fi
+done
+printf '\n'
 if [ -n "${LV2_PATH:-}" ]; then
     case ":$LV2_PATH:" in
         *":$HOME/.lv2:"*) ;;
@@ -54,7 +63,7 @@ found_log=0
 for log in "$HOME"/.config/ardour*/plugin_metadata/scan_log; do
     [ -f "$log" ] || continue
     found_log=1
-    printf '\n%s:\n' "$log"
+    printf '\n%s (modified %s):\n' "$log" "$(stat -c '%y' "$log" 2>/dev/null || printf 'unknown')"
     if grep -a -i -C 3 'network-send' "$log"; then
         :
     else
@@ -77,9 +86,19 @@ done
 printf '\n'
 
 printf '== Running Ardour process ==\n'
-ps -eo pid=,comm=,args= 2>/dev/null | awk 'tolower($2) ~ /ardour/' || true
-if ! ps -eo comm= 2>/dev/null | grep -qi ardour; then
-    printf 'No running Ardour process found.\n'
+pids=$(ps -eo pid=,comm= 2>/dev/null | awk 'tolower($2) ~ /ardour/ {print $1}')
+if [ -z "$pids" ]; then
+    printf 'No running Ardour process found. Run while Ardour is open to inspect its environment.\n'
+else
+    for pid in $pids; do
+        printf 'PID %s\n' "$pid"
+        ps -p "$pid" -o pid=,comm=,args=
+        printf '  exe: %s\n' "$(readlink "/proc/$pid/exe" 2>/dev/null || printf 'unknown')"
+        if [ -r "/proc/$pid/environ" ]; then
+            printf '  environment:\n'
+            tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(HOME|LV2_PATH|XDG_CONFIG_HOME|XDG_DATA_HOME|FLATPAK_ID|container)=' | sed 's/^/    /'
+        fi
+    done
 fi
 printf '\n'
 
