@@ -1,0 +1,137 @@
+# Network Send
+
+**Network Send** is a stereo LV2 audio effect that sends a copy of its input to
+a remote output while leaving the local signal untouched. It is intended for
+the master bus of a host such as Ardour: local playback continues normally,
+and the same audio is streamed to a PipeWire/PulseAudio ready sink (by default
+`tunnel.remote_output`, such as a `module-tunnel-sink` pointing at a remote
+speaker or MPD/PulseMPD endpoint).
+
+- Plugin URI: `urn:whatamesss:lv2:network-send`
+- License: MIT
+
+## Signal flow
+
+```
+audio L/R in ──┬──────────────────────────────► audio L/R out (unmodified)
+               │
+               └─ gain / mute ─► lock-free ring ─► sender thread ─► libpulse
+                                                     (PipeWire/PulseAudio)
+```
+
+The audio callback only copies input to output and pushes samples into a
+preallocated single-producer/single-consumer ring buffer. No network calls,
+locks, allocation, or blocking operations happen on the audio thread. A
+dedicated thread polls libpulse and writes interleaved stereo float32 frames
+to a playback stream opened with `pa_stream_connect_playback()` and an
+explicit sink name.
+
+Output gain and mute affect **only the network copy**; the pass-through output
+is always identical to the input.
+
+## Controls
+
+| Control | Range | Default | Notes |
+| --- | --- | --- | --- |
+| `buffer_ms` | 20–2000 ms | 200 ms | Effective ring capacity. The ring is allocated once for the maximum duration; changing this control only adjusts the usable capacity. |
+| `gain_db` | -60 to +12 dB | 0 dB | Applied to the network copy before queueing. |
+| `mute` | 0/1 | 0 | Mutes the network copy only. |
+| `auto_reconnect` | 0/1 | 1 | Retry failed connections using backoff (500 ms doubling to 5 s). |
+| `connection_status` | 0–4 (output) | — | See status values below. |
+| `dropout_count` | integer (output) | — | Ring overflow events since activation. |
+
+### Connection status
+
+| Value | Label | Meaning |
+| --- | --- | --- |
+| 0 | Disconnected | Sender thread is not running (before activation or after deactivation). |
+| 1 | Connecting | Initial connection attempt in progress. |
+| 2 | Connected | Stream is ready and receiving audio. |
+| 3 | Reconnecting | Previous connection failed; waiting or retrying with backoff. |
+| 4 | Error | Connection failed while automatic reconnection is disabled. |
+
+When automatic reconnection is disabled, a failure leaves the status at
+`Error` until `auto_reconnect` is enabled again or the configured sink name
+changes. A sink change always triggers an immediate reconnect attempt.
+
+### Buffer, overruns and dropout counter
+
+The ring stores up to `buffer_ms` of stereo audio. If the sender thread falls
+behind and the ring fills, the producer keeps the frames that fit and drops
+the remainder of the incoming block. Each audio callback that drops at least
+one frame increments `dropout_count` by one. The sender notices the overrun
+and discards the stale backlog so the stream resumes at the live edge instead
+of replaying old audio. When a fresh connection becomes ready, any audio
+queued beforehand is also discarded so the stream starts live.
+
+The dropout counter is reset on each activation.
+
+## Sink name
+
+The stream targets a named sink; the default is `tunnel.remote_output`. The
+name is plugin state (LV2 State interface), stored under the key
+`urn:whatamesss:lv2:network-send#sinkName` in a saved atom object keyed by
+`urn:whatamesss:lv2:network-send`. When a host restores an empty state, the
+sink name resets to the default. The plugin has no dedicated UI or sink-name
+control port.
+
+Create the sink before enabling the plugin, for example with
+`module-tunnel-sink` on PulseAudio or PipeWire's pulse compatibility layer:
+
+```
+pactl load-module module-tunnel-sink server=tcp:<host>:<port> sink_name=tunnel.remote_output
+```
+
+(For PulseMPD, `<host>:<port>` is the TCP PulseAudio endpoint, default port
+4713.)
+
+## Building and installing
+
+Requirements: a C11 compiler, Meson, pkg-config, and system `libpulse`
+development files. The LV2 and PulseAudio headers needed at build time are
+vendored under `vendor/` for environments without system headers; linking
+still uses the system `libpulse`, pthreads and libm.
+
+```sh
+meson setup build
+meson compile -C build
+meson test -C build
+meson install -C build
+```
+
+The bundle `network-send.lv2/` (the shared library plus its TTL files) is
+installed under `$prefix/$libdir/lv2/` by default. Override the destination
+with `-Dlv2dir=...`, for example to install into a user bundle directory:
+
+```sh
+meson setup build -Dlv2dir="$HOME/.lv2"
+meson compile -C build
+meson test -C build
+meson install -C build
+```
+
+A custom compiler can be selected in the usual Meson way, e.g.
+`CC=clang meson setup build`.
+
+## Using in Ardour
+
+1. Create the target sink (default `tunnel.remote_output`) on the local
+   PipeWire/PulseAudio server.
+2. Install the bundle into a directory Ardour scans (for example
+   `$HOME/.lv2` or the system LV2 directory) and restart Ardour.
+3. Insert **Network Send** as a stereo effect on the master bus.
+4. Leave the pass-through outputs routed as Ardour set them; adjust
+   `gain_db`, `mute` or `buffer_ms` as needed and monitor `connection_status`
+   and `dropout_count`.
+
+## Limitations
+
+- The sender talks to an already running local PipeWire/PulseAudio server
+  (`PA_CONTEXT_NOAUTOSPAWN`); it will not start a plain PulseAudio daemon.
+- The audio callback assumes 64-bit atomic operations are lock-free (true on
+  the usual 64-bit x86/ARM targets) to honor the hard real-time claim.
+- The ring buffers the configured maximum duration in memory at instantiate
+  time; 2000 ms at very high sample rates uses correspondingly more memory.
+- Stream format is fixed to native-endian float32 stereo at the plugin's
+  sample rate; the server converts if its sink uses another format.
+- The plugin has no graphical UI; hosts expose the control ports generically.

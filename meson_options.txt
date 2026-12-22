@@ -1,0 +1,6 @@
+option(
+  'lv2dir',
+  type: 'string',
+  value: '',
+  description: 'Directory in which to install the network-send.lv2 bundle (default: prefix/libdir/lv2)',
+)

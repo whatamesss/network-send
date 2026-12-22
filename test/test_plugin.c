@@ -1,0 +1,556 @@
+/* Copyright 2026 network-send contributors. SPDX-License-Identifier: MIT */
+
+#include <lv2/atom/atom.h>
+#include <lv2/atom/forge.h>
+#include <lv2/atom/util.h>
+#include <lv2/core/lv2.h>
+#include <lv2/options/options.h>
+#include <lv2/parameters/parameters.h>
+#include <lv2/state/state.h>
+#include <lv2/urid/urid.h>
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define PLUGIN_URI "urn:whatamesss:lv2:network-send"
+#define SINK_KEY PLUGIN_URI "#sinkName"
+#define DEFAULT_SINK "tunnel.remote_output"
+
+enum {
+  PORT_AUDIO_IN_L = 0,
+  PORT_AUDIO_IN_R,
+  PORT_AUDIO_OUT_L,
+  PORT_AUDIO_OUT_R,
+  PORT_BUFFER_MS,
+  PORT_GAIN_DB,
+  PORT_MUTE,
+  PORT_AUTO_RECONNECT,
+  PORT_CONNECTION_STATUS,
+  PORT_DROPOUT_COUNT,
+};
+
+static int failures = 0;
+
+#define CHECK(condition)                                                     \
+  do {                                                                       \
+    if (!(condition)) {                                                      \
+      fprintf(stderr, "%s:%d: CHECK failed: %s\n",                           \
+              __FILE__, __LINE__, #condition);                               \
+      ++failures;                                                            \
+    }                                                                        \
+  } while (0)
+
+typedef struct {
+  LV2_URID count;
+  char*    uris[128];
+} FakeMap;
+
+static LV2_URID fake_map_uri(void* handle, const char* uri) {
+  FakeMap* map = handle;
+  for (LV2_URID i = 0; i < map->count; ++i) {
+    if (strcmp(map->uris[i], uri) == 0) {
+      return i + 1;
+    }
+  }
+  if (map->count >= 128) {
+    return 0;
+  }
+  const size_t length = strlen(uri);
+  char* copy = malloc(length + 1);
+  if (!copy) {
+    return 0;
+  }
+  memcpy(copy, uri, length + 1);
+  map->uris[map->count] = copy;
+  ++map->count;
+  return map->count;
+}
+
+static void fake_map_clear(FakeMap* map) {
+  for (LV2_URID i = 0; i < map->count; ++i) {
+    free(map->uris[i]);
+  }
+  memset(map, 0, sizeof(*map));
+}
+
+typedef struct {
+  FakeMap           map;
+  LV2_URID_Map      map_iface;
+  LV2_Feature       map_feature;
+  float             sample_rate;
+  LV2_Options_Option options[2];
+  LV2_Feature       options_feature;
+  const LV2_Feature* features[3];
+} TestFeatures;
+
+static void features_init(TestFeatures* test, float sample_rate) {
+  memset(test, 0, sizeof(*test));
+  test->map_iface.handle = &test->map;
+  test->map_iface.map = fake_map_uri;
+  test->map_feature.URI = LV2_URID__map;
+  test->map_feature.data = &test->map_iface;
+
+  test->sample_rate = sample_rate;
+  test->options[0].context = LV2_OPTIONS_INSTANCE;
+  test->options[0].subject = 0;
+  test->options[0].key = fake_map_uri(&test->map, LV2_PARAMETERS__sampleRate);
+  test->options[0].size = sizeof(float);
+  test->options[0].type = fake_map_uri(&test->map, LV2_ATOM__Float);
+  test->options[0].value = &test->sample_rate;
+  test->options[1] = (LV2_Options_Option){0};
+  test->options_feature.URI = LV2_OPTIONS__options;
+  test->options_feature.data = test->options;
+
+  test->features[0] = &test->map_feature;
+  test->features[1] = &test->options_feature;
+  test->features[2] = NULL;
+}
+
+static void features_clear(TestFeatures* test) {
+  fake_map_clear(&test->map);
+}
+
+typedef struct {
+  const LV2_Descriptor* descriptor;
+  LV2_Handle            handle;
+
+  float in_l[64];
+  float in_r[64];
+  float out_l[64];
+  float out_r[64];
+
+  float buffer_ms;
+  float gain_db;
+  float mute;
+  float auto_reconnect;
+  float connection_status;
+  float dropout_count;
+} Rig;
+
+static const LV2_Descriptor* plugin_descriptor(void) {
+  const LV2_Descriptor* descriptor = lv2_descriptor(0);
+  CHECK(descriptor != NULL);
+  CHECK(lv2_descriptor(1) == NULL);
+  if (descriptor) {
+    CHECK(strcmp(descriptor->URI, PLUGIN_URI) == 0);
+  }
+  return descriptor;
+}
+
+static void rig_init(Rig*            rig,
+                     TestFeatures*   features,
+                     float           sample_rate,
+                     float           buffer_ms,
+                     float           gain_db,
+                     float           mute,
+                     float           auto_reconnect) {
+  memset(rig, 0, sizeof(*rig));
+  rig->descriptor = plugin_descriptor();
+  if (!rig->descriptor) {
+    return;
+  }
+  rig->handle = rig->descriptor->instantiate(
+    rig->descriptor, sample_rate, "/tmp/network-send.lv2", features->features);
+  CHECK(rig->handle != NULL);
+  if (!rig->handle) {
+    return;
+  }
+
+  rig->buffer_ms = buffer_ms;
+  rig->gain_db = gain_db;
+  rig->mute = mute;
+  rig->auto_reconnect = auto_reconnect;
+
+  rig->descriptor->connect_port(rig->handle, PORT_AUDIO_IN_L, rig->in_l);
+  rig->descriptor->connect_port(rig->handle, PORT_AUDIO_IN_R, rig->in_r);
+  rig->descriptor->connect_port(rig->handle, PORT_AUDIO_OUT_L, rig->out_l);
+  rig->descriptor->connect_port(rig->handle, PORT_AUDIO_OUT_R, rig->out_r);
+  rig->descriptor->connect_port(rig->handle, PORT_BUFFER_MS, &rig->buffer_ms);
+  rig->descriptor->connect_port(rig->handle, PORT_GAIN_DB, &rig->gain_db);
+  rig->descriptor->connect_port(rig->handle, PORT_MUTE, &rig->mute);
+  rig->descriptor->connect_port(
+    rig->handle, PORT_AUTO_RECONNECT, &rig->auto_reconnect);
+  rig->descriptor->connect_port(
+    rig->handle, PORT_CONNECTION_STATUS, &rig->connection_status);
+  rig->descriptor->connect_port(
+    rig->handle, PORT_DROPOUT_COUNT, &rig->dropout_count);
+}
+
+static void rig_cleanup(Rig* rig) {
+  if (rig->handle) {
+    rig->descriptor->cleanup(rig->handle);
+    rig->handle = NULL;
+  }
+}
+
+static void rig_fill_input(Rig* rig, uint32_t frames) {
+  for (uint32_t i = 0; i < frames; ++i) {
+    rig->in_l[i] = sinf((float)i * 0.17f);
+    rig->in_r[i] = cosf((float)i * 0.11f);
+    rig->out_l[i] = 12345.0f;
+    rig->out_r[i] = -12345.0f;
+  }
+}
+
+static void rig_run(Rig* rig, uint32_t frames) {
+  rig->descriptor->run(rig->handle, frames);
+}
+
+static void test_passthrough_controls_and_dropouts(void) {
+  TestFeatures features;
+  features_init(&features, 1000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+
+  /* At 1 kHz a 20 ms ring holds 20 frames. */
+  rig_fill_input(&rig, 10);
+  rig_run(&rig, 10);
+  CHECK(memcmp(rig.out_l, rig.in_l, 10 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_r, 10 * sizeof(float)) == 0);
+  CHECK(rig.connection_status == 0.0f);
+  CHECK(rig.dropout_count == 0.0f);
+
+  /* Gain and mute must never alter the local pass-through output. */
+  rig.gain_db = -12.0f;
+  rig.mute = 1.0f;
+  rig_fill_input(&rig, 16);
+  rig_run(&rig, 16);
+  CHECK(memcmp(rig.out_l, rig.in_l, 16 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_r, 16 * sizeof(float)) == 0);
+  CHECK(rig.dropout_count == 0.0f);
+
+  /* Unmuted, 30 frames only partially fit: 10 free frames, 20 dropped. */
+  rig.mute = 0.0f;
+  rig.gain_db = -6.0f;
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_r, 30 * sizeof(float)) == 0);
+  CHECK(rig.dropout_count == 1.0f);
+
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 2.0f);
+  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_r, 30 * sizeof(float)) == 0);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
+}
+
+static void test_sample_rate_sources(void) {
+  TestFeatures features;
+  features_init(&features, 1000.0f);
+
+  /* The options sample rate takes precedence over the instantiate rate. */
+  Rig rig;
+  rig_init(&rig, &features, 8000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+  rig_cleanup(&rig);
+
+  /* Without options, the instantiate rate is used. */
+  TestFeatures no_options;
+  features_init(&no_options, 1000.0f);
+  no_options.features[1] = NULL;
+  rig_init(&rig, &no_options, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+  rig_cleanup(&rig);
+  features_clear(&no_options);
+
+  /* With neither a valid options value nor a valid rate, 48 kHz is used. */
+  TestFeatures invalid;
+  features_init(&invalid, 0.0f);
+  invalid.features[1] = NULL;
+  rig_init(&rig, &invalid, 0.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 0.0f);
+  rig_cleanup(&rig);
+  features_clear(&invalid);
+
+  features_clear(&features);
+}
+
+static void test_activate_deactivate_lifecycle(void) {
+  TestFeatures features;
+  features_init(&features, 1000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+
+  rig.descriptor->activate(rig.handle);
+
+  /* PULSE_SERVER points at a nonexistent socket in main(), so the sender can
+   * never report Connected here even if the user has a live audio server. */
+  struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000000L};
+  nanosleep(&delay, NULL);
+  CHECK(rig.connection_status != 2.0f);
+
+  /* Activation resets the ring and the dropout counter. */
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
+
+  rig.descriptor->deactivate(rig.handle);
+  rig_fill_input(&rig, 8);
+  rig_run(&rig, 8);
+  CHECK(rig.connection_status == 0.0f);
+
+  /* A second activate is a clean restart. */
+  rig.descriptor->activate(rig.handle);
+  rig.descriptor->deactivate(rig.handle);
+  CHECK(rig.connection_status == 0.0f);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
+}
+
+typedef struct {
+  _Alignas(8) uint8_t data[2048];
+  size_t   size;
+  uint32_t key;
+  uint32_t type;
+  bool     has;
+} StateStore;
+
+static LV2_State_Status fake_store(LV2_State_Handle handle,
+                                   uint32_t         key,
+                                   const void*      value,
+                                   size_t           size,
+                                   uint32_t         type,
+                                   uint32_t         flags) {
+  (void)flags;
+  StateStore* store = handle;
+  if (size > sizeof(store->data)) {
+    return LV2_STATE_ERR_NO_SPACE;
+  }
+  memcpy(store->data, value, size);
+  store->size = size;
+  store->key = key;
+  store->type = type;
+  store->has = true;
+  return LV2_STATE_SUCCESS;
+}
+
+static const void* fake_retrieve(LV2_State_Handle handle,
+                                 uint32_t         key,
+                                 size_t*          size,
+                                 uint32_t*        type,
+                                 uint32_t*        flags) {
+  StateStore* store = handle;
+  if (!store->has || store->key != key) {
+    return NULL;
+  }
+  if (size) {
+    *size = store->size;
+  }
+  if (type) {
+    *type = store->type;
+  }
+  if (flags) {
+    *flags = 0;
+  }
+  return store->data;
+}
+
+static void extract_sink_name(TestFeatures*  features,
+                              const StateStore* store,
+                              char*          out,
+                              size_t         out_size) {
+  const LV2_URID plugin_urid =
+    fake_map_uri(&features->map, PLUGIN_URI);
+  const LV2_URID sink_key =
+    fake_map_uri(&features->map, SINK_KEY);
+  const LV2_URID object_type =
+    fake_map_uri(&features->map, LV2_ATOM__Object);
+  const LV2_URID string_type =
+    fake_map_uri(&features->map, LV2_ATOM__String);
+
+  out[0] = '\0';
+  CHECK(store->has);
+  CHECK(store->key == plugin_urid);
+  CHECK(store->type == object_type);
+  CHECK(store->size >= sizeof(LV2_Atom));
+  if (store->size < sizeof(LV2_Atom)) {
+    return;
+  }
+
+  const LV2_Atom* atom = (const LV2_Atom*)store->data;
+  CHECK(atom->type == object_type);
+  CHECK((size_t)atom->size <= store->size - sizeof(LV2_Atom));
+
+  const LV2_Atom* sink_atom = NULL;
+  lv2_atom_object_get(
+    (const LV2_Atom_Object*)atom, sink_key, &sink_atom, 0);
+  CHECK(sink_atom != NULL);
+  if (!sink_atom) {
+    return;
+  }
+  CHECK(sink_atom->type == string_type);
+  if (sink_atom->type != string_type || sink_atom->size == 0) {
+    return;
+  }
+  const char* string = (const char*)(sink_atom + 1);
+  CHECK(string[sink_atom->size - 1] == '\0');
+  const size_t copy = sink_atom->size < out_size
+                        ? (size_t)sink_atom->size
+                        : out_size - 1;
+  memcpy(out, string, copy);
+  out[copy] = '\0';
+}
+
+static void build_state(TestFeatures* features,
+                        StateStore*   store,
+                        const char*   sink_name) {
+  const LV2_URID plugin_urid =
+    fake_map_uri(&features->map, PLUGIN_URI);
+  const LV2_URID sink_key =
+    fake_map_uri(&features->map, SINK_KEY);
+  LV2_URID_Map map_iface = features->map_iface;
+
+  LV2_Atom_Forge forge;
+  lv2_atom_forge_init(&forge, &map_iface);
+  lv2_atom_forge_set_buffer(&forge, store->data, sizeof(store->data));
+
+  LV2_Atom_Forge_Frame frame;
+  LV2_Atom_Forge_Ref ref =
+    lv2_atom_forge_object(&forge, &frame, 0, plugin_urid);
+  CHECK(ref != 0);
+  CHECK(lv2_atom_forge_key(&forge, sink_key));
+  CHECK(lv2_atom_forge_string(
+    &forge, sink_name, (uint32_t)strlen(sink_name)));
+  lv2_atom_forge_pop(&forge, &frame);
+
+  const LV2_Atom* atom = lv2_atom_forge_deref(&forge, ref);
+  CHECK(atom != NULL);
+  if (!atom) {
+    return;
+  }
+  store->size = lv2_atom_total_size(atom);
+  store->key = plugin_urid;
+  store->type = forge.Object;
+  store->has = true;
+}
+
+static void test_state_save_restore(void) {
+  TestFeatures features;
+  features_init(&features, 48000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 48000.0f, 200.0f, 0.0f, 0.0f, 1.0f);
+
+  const LV2_State_Interface* state =
+    rig.descriptor->extension_data(LV2_STATE__interface);
+  CHECK(state != NULL);
+  CHECK(rig.descriptor->extension_data("urn:example:unknown") == NULL);
+  if (!state) {
+    rig_cleanup(&rig);
+    features_clear(&features);
+    return;
+  }
+
+  StateStore store;
+  memset(&store, 0, sizeof(store));
+
+  /* Default state. */
+  CHECK(state->save(
+          rig.handle, fake_store, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  char sink[256];
+  extract_sink_name(&features, &store, sink, sizeof(sink));
+  CHECK(strcmp(sink, DEFAULT_SINK) == 0);
+
+  const StateStore default_store = store;
+
+  /* Restoring the saved atom reproduces the same state bytes. */
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  StateStore round_trip;
+  memset(&round_trip, 0, sizeof(round_trip));
+  CHECK(state->save(
+          rig.handle, fake_store, &round_trip, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  CHECK(round_trip.size == default_store.size);
+  CHECK(memcmp(round_trip.data, default_store.data, round_trip.size) == 0);
+
+  /* Custom sink name. */
+  StateStore custom;
+  build_state(&features, &custom, "custom.remote_sink");
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &custom, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  memset(&store, 0, sizeof(store));
+  CHECK(state->save(
+          rig.handle, fake_store, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  extract_sink_name(&features, &store, sink, sizeof(sink));
+  CHECK(strcmp(sink, "custom.remote_sink") == 0);
+
+  /* An empty state falls back to the default sink. */
+  StateStore empty;
+  memset(&empty, 0, sizeof(empty));
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &empty, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  memset(&store, 0, sizeof(store));
+  CHECK(state->save(
+          rig.handle, fake_store, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  extract_sink_name(&features, &store, sink, sizeof(sink));
+  CHECK(strcmp(sink, DEFAULT_SINK) == 0);
+
+  /* A property with the wrong atom type is rejected. */
+  StateStore wrong;
+  memset(&wrong, 0, sizeof(wrong));
+  wrong.has = true;
+  wrong.key = fake_map_uri(&features.map, PLUGIN_URI);
+  wrong.type = fake_map_uri(&features.map, LV2_ATOM__String);
+  memcpy(wrong.data, "x", 2);
+  wrong.size = 2;
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &wrong, 0, features.features) ==
+        LV2_STATE_ERR_BAD_TYPE);
+
+  /* State requires the URID map feature. */
+  const LV2_Feature* no_map[] = {&features.options_feature, NULL};
+  CHECK(state->save(rig.handle, fake_store, &store, 0, no_map) ==
+        LV2_STATE_ERR_NO_FEATURE);
+  CHECK(state->restore(rig.handle, fake_retrieve, &store, 0, no_map) ==
+        LV2_STATE_ERR_NO_FEATURE);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
+}
+
+int main(void) {
+  /* Keep the plugin's libpulse client away from any real user audio server. */
+  setenv("PULSE_SERVER", "unix:/nonexistent/network-send-test.sock", 1);
+
+  test_passthrough_controls_and_dropouts();
+  test_sample_rate_sources();
+  test_activate_deactivate_lifecycle();
+  test_state_save_restore();
+
+  if (failures != 0) {
+    fprintf(stderr, "%d check(s) failed\n", failures);
+    return 1;
+  }
+  printf("plugin tests passed\n");
+  return 0;
+}

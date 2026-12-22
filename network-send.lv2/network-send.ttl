@@ -1,0 +1,121 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix log:   <http://lv2plug.in/ns/ext/log#> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix opts:  <http://lv2plug.in/ns/ext/options#> .
+@prefix param: <http://lv2plug.in/ns/ext/parameters#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix urid:  <http://lv2plug.in/ns/ext/urid#> .
+
+<urn:whatamesss:lv2:network-send>
+    a lv2:Plugin ;
+    doap:name "Network Send" ;
+    doap:license <https://opensource.org/licenses/MIT> ;
+    doap:shortdesc "Sends a stereo copy of the signal to a network tunnel sink"@en ;
+    doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream directed at a named PipeWire tunnel sink (default "tunnel.remote_output")."""@en ;
+    lv2:extensionData state:interface ;
+    lv2:requiredFeature urid:map ;
+    lv2:optionalFeature log:log ,
+                         lv2:hardRTCapable ,
+                         lv2:isLive ,
+                         opts:options ;
+    opts:supportedOption param:sampleRate ;
+
+    lv2:port [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 0 ;
+        lv2:symbol "audio_in_l" ;
+        lv2:name "Audio In L" ;
+    ], [
+        a lv2:InputPort, lv2:AudioPort ;
+        lv2:index 1 ;
+        lv2:symbol "audio_in_r" ;
+        lv2:name "Audio In R" ;
+    ], [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 2 ;
+        lv2:symbol "audio_out_l" ;
+        lv2:name "Audio Out L" ;
+    ], [
+        a lv2:OutputPort, lv2:AudioPort ;
+        lv2:index 3 ;
+        lv2:symbol "audio_out_r" ;
+        lv2:name "Audio Out R" ;
+    ], [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 4 ;
+        lv2:symbol "buffer_ms" ;
+        lv2:name "Buffer duration (ms)" ;
+        lv2:default 200.0 ;
+        lv2:minimum 20.0 ;
+        lv2:maximum 2000.0 ;
+        lv2:portProperty lv2:integer ;
+        units:unit units:ms ;
+        rdfs:comment "Maximum amount of audio the lock-free ring can hold between the audio callback and the network thread. On overflow, the newest incoming frames are dropped, the stale backlog is discarded, and the dropout counter increments."@en ;
+    ], [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 5 ;
+        lv2:symbol "gain_db" ;
+        lv2:name "Output gain (dB)" ;
+        lv2:default 0.0 ;
+        lv2:minimum -60.0 ;
+        lv2:maximum 12.0 ;
+        units:unit units:db ;
+        rdfs:comment "Gain applied to the network copy only. The local pass-through output is unchanged."@en ;
+    ], [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 6 ;
+        lv2:symbol "mute" ;
+        lv2:name "Mute" ;
+        lv2:default 0.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+        lv2:portProperty lv2:toggled ;
+        rdfs:comment "Mutes the network copy only. The local pass-through output is unchanged."@en ;
+    ], [
+        a lv2:InputPort, lv2:ControlPort ;
+        lv2:index 7 ;
+        lv2:symbol "auto_reconnect" ;
+        lv2:name "Automatic reconnection" ;
+        lv2:default 1.0 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1.0 ;
+        lv2:portProperty lv2:toggled ;
+        rdfs:comment "When enabled, retry the connection after a failure with backoff. When disabled, the sender stays in the Error state until re-enabled or the sink name changes."@en ;
+    ], [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 8 ;
+        lv2:symbol "connection_status" ;
+        lv2:name "Connection status" ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 4.0 ;
+        lv2:portProperty lv2:integer, lv2:enumeration ;
+        lv2:scalePoint [
+            rdfs:label "Disconnected" ;
+            rdf:value 0.0 ;
+        ], [
+            rdfs:label "Connecting" ;
+            rdf:value 1.0 ;
+        ], [
+            rdfs:label "Connected" ;
+            rdf:value 2.0 ;
+        ], [
+            rdfs:label "Reconnecting" ;
+            rdf:value 3.0 ;
+        ], [
+            rdfs:label "Error" ;
+            rdf:value 4.0 ;
+        ] ;
+        rdfs:comment "0 = Disconnected, 1 = Connecting, 2 = Connected, 3 = Reconnecting, 4 = Error (automatic reconnection disabled)."@en ;
+    ], [
+        a lv2:OutputPort, lv2:ControlPort ;
+        lv2:index 9 ;
+        lv2:symbol "dropout_count" ;
+        lv2:name "Dropout counter" ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 1000000000.0 ;
+        lv2:portProperty lv2:integer ;
+        rdfs:comment "Number of ring-buffer overflow events since activation. One event is counted for each audio callback from which at least one frame could not be queued because the ring was full."@en ;
+    ] .
