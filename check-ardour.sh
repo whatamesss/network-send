@@ -40,18 +40,26 @@ if [ -f "$HOME/.lv2/manifest.ttl" ] || [ -f "$HOME/.lv2/network-send.ttl" ] \
 fi
 printf '\n'
 
-printf '== Ardour scan log ==\n'
+printf '== Ardour config/scan logs ==\n'
+found_config=0
+for dir in "$HOME"/.config/ardour*; do
+    [ -d "$dir" ] || continue
+    found_config=1
+    printf '%s\n' "$dir"
+done
+if [ "$found_config" -eq 0 ]; then
+    printf 'No ~/.config/ardour* directories found.\n'
+fi
 found_log=0
 for log in "$HOME"/.config/ardour*/plugin_metadata/scan_log; do
     [ -f "$log" ] || continue
     found_log=1
-    printf '%s:\n' "$log"
+    printf '\n%s:\n' "$log"
     if grep -a -i -C 3 'network-send' "$log"; then
         :
     else
         printf '  no network-send entry\n'
     fi
-    break
 done
 if [ "$found_log" -eq 0 ]; then
     printf 'No Ardour scan log found under ~/.config/ardour*/plugin_metadata/.\n'
