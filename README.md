@@ -96,20 +96,27 @@ still uses the system `libpulse`, pthreads and libm.
 meson setup build
 meson compile -C build
 meson test -C build
-meson install -C build
 ```
 
-The bundle `network-send.lv2/` (the shared library plus its TTL files) is
-installed under `$prefix/$libdir/lv2/` by default. Override the destination
-with `-Dlv2dir=...`, for example to install into a user bundle directory.
+A system-wide `meson install -C build` installs under `$prefix/$libdir/lv2/`
+(`/usr/local/lib64/lv2/` by default) and usually requires root privileges.
+For a normal per-user Ardour install, use the user install below instead.
 
 ### Installing for Ardour
 
 All commands below are run from the project root and use relative paths. No
 root privileges are needed for a user-local install.
 
-After building, copy the bundle into `$HOME/.lv2`, which Ardour scans
+After building, install the bundle into `$HOME/.lv2`, which Ardour scans
 automatically:
+
+```sh
+./install-user.sh
+```
+
+The script builds the plugin first if `build/network-send.so` is missing, then
+copies the shared library and both TTL files into
+`$HOME/.lv2/network-send.lv2/`. The equivalent manual commands are:
 
 ```sh
 mkdir -p "$HOME/.lv2/network-send.lv2"
@@ -143,6 +150,21 @@ A custom compiler can be selected in the usual Meson way, e.g.
 4. Leave the pass-through outputs routed as Ardour set them; adjust
    `gain_db`, `mute` or `buffer_ms` as needed and monitor `connection_status`
    and `dropout_count`.
+
+### If Network Send does not appear in Ardour
+
+- Verify the installed bundle on the same machine and account that runs
+  Ardour: `ls -l "$HOME/.lv2/network-send.lv2"` must show `manifest.ttl`,
+  `network-send.ttl` and `network-send.so`. Re-run `./install-user.sh` if it
+  is missing.
+- Restart Ardour, or open the Plugin Manager and use **Discover New/Updated**
+  (LV2 plugins are re-scanned during plugin discovery). Searching for
+  `Network Send` or `urn:whatamesss:lv2:network-send` in the Plugin Manager
+  scan log should show the bundle URI.
+- If `LV2_PATH` is set in your environment, lilv scans only those paths and
+  skips the default `$HOME/.lv2` location. Include `$HOME/.lv2` in `LV2_PATH`
+  or unset it before starting Ardour. A typical complete value is
+  `$HOME/.lv2:/usr/local/lib64/lv2:/usr/lib64/lv2`.
 
 ## Limitations
 
