@@ -153,10 +153,26 @@ A custom compiler can be selected in the usual Meson way, e.g.
 
 ### If Network Send does not appear in Ardour
 
+Run the diagnostic script from the project root on the same machine and
+account that runs Ardour:
+
+```sh
+./check-ardour.sh
+```
+
+It checks the installed bundle contents, `LV2_PATH`, the Ardour scan log,
+hidden/favorite plugin status entries, any running Ardour process, and asks
+lilv to discover `urn:whatamesss:lv2:network-send` in the current environment.
+
+Common causes:
+
 - Verify the installed bundle on the same machine and account that runs
   Ardour: `ls -l "$HOME/.lv2/network-send.lv2"` must show `manifest.ttl`,
-  `network-send.ttl` and `network-send.so`. Re-run `./install-user.sh` if it
-  is missing.
+  `network-send.ttl` and `network-send.so`. Without `network-send.ttl` the
+  plugin has no name or ports and Ardour rejects it as invalid; without the
+  `.so` it is listed but cannot be loaded. Re-run `./install-user.sh` if any
+  file is missing. The files must be inside the `network-send.lv2/`
+  subdirectory, not directly in `$HOME/.lv2/`.
 - Restart Ardour, or open the Plugin Manager and use **Discover New/Updated**
   (LV2 plugins are re-scanned during plugin discovery). Searching for
   `Network Send` or `urn:whatamesss:lv2:network-send` in the Plugin Manager
