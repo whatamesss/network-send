@@ -97,6 +97,16 @@ else
         if [ -r "/proc/$pid/environ" ]; then
             printf '  environment:\n'
             tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(HOME|LV2_PATH|XDG_CONFIG_HOME|XDG_DATA_HOME|FLATPAK_ID|container)=' | sed 's/^/    /'
+            proc_lv2=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^LV2_PATH=//p' | head -n 1)
+            if [ -n "$proc_lv2" ]; then
+                case ":$proc_lv2:" in
+                    *":$HOME/.lv2:"*) ;;
+                    *)
+                        printf '  WARNING: this process has LV2_PATH set without %s;\n' "$HOME/.lv2"
+                        printf '           lilv ignores the default ~/.lv2 path when LV2_PATH is set.\n'
+                        ;;
+                esac
+            fi
         fi
     done
 fi

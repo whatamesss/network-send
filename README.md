@@ -177,10 +177,19 @@ Common causes:
   (LV2 plugins are re-scanned during plugin discovery). Searching for
   `Network Send` or `urn:whatamesss:lv2:network-send` in the Plugin Manager
   scan log should show the bundle URI.
-- If `LV2_PATH` is set in your environment, lilv scans only those paths and
-  skips the default `$HOME/.lv2` location. Include `$HOME/.lv2` in `LV2_PATH`
-  or unset it before starting Ardour. A typical complete value is
-  `$HOME/.lv2:/usr/local/lib64/lv2:/usr/lib64/lv2`.
+- If `LV2_PATH` is set in the environment that launches Ardour, lilv scans
+  only those paths and skips the default `$HOME/.lv2` location. This can differ
+  from your interactive shell's environment when Ardour is started from a
+  desktop launcher. Check the running process's environment with
+  `./check-ardour.sh` (or look for `LV2_PATH` in `/proc/<pid>/environ`), not
+  just `echo "$LV2_PATH"` in a terminal. Include `$HOME/.lv2` in `LV2_PATH`,
+  unset `LV2_PATH`, or launch Ardour from a terminal with:
+
+  ```sh
+  LV2_PATH="$HOME/.lv2:/usr/local/lib64/lv2:/usr/lib64/lv2" ardour9
+  ```
+
+  A typical complete value is `$HOME/.lv2:/usr/local/lib64/lv2:/usr/lib64/lv2`.
 
 ## Limitations
 
