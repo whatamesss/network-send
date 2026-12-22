@@ -190,6 +190,13 @@ Common causes:
   ```
 
   A typical complete value is `$HOME/.lv2:/usr/local/lib64/lv2:/usr/lib64/lv2`.
+- On Gentoo, the LV2 package installs `/etc/env.d/60lv2` (and therefore
+  `/etc/environment.d/10-gentoo-env.conf`) with `LV2_PATH=/usr/lib64/lv2`,
+  which overrides lilv's default `~/.lv2`. Adding `~/.lv2` in `~/.bashrc` only
+  fixes shells, not processes started from the desktop session. For KDE
+  Plasma, create `~/.config/plasma-workspace/env/lv2.sh` containing
+  `export LV2_PATH="$HOME/.lv2:/usr/lib64/lv2"` and log out/in, or set it in
+  the desktop launcher's `Exec=` line.
 
 ## Limitations
 
