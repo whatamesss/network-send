@@ -19,7 +19,9 @@
 
 #define PLUGIN_URI "urn:whatamesss:lv2:network-send"
 #define SINK_KEY PLUGIN_URI "#sinkName"
+#define SERVER_KEY PLUGIN_URI "#serverAddress"
 #define DEFAULT_SINK "tunnel.remote_output"
+#define DEFAULT_SERVER "tcp:hisense:4713"
 
 enum {
   PORT_AUDIO_IN_L = 0,
@@ -281,47 +283,8 @@ static void test_sample_rate_sources(void) {
   features_clear(&features);
 }
 
-static void test_activate_deactivate_lifecycle(void) {
-  TestFeatures features;
-  features_init(&features, 1000.0f);
-
-  Rig rig;
-  rig_init(&rig, &features, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
-
-  rig_fill_input(&rig, 30);
-  rig_run(&rig, 30);
-  CHECK(rig.dropout_count == 1.0f);
-
-  rig.descriptor->activate(rig.handle);
-
-  /* PULSE_SERVER points at a nonexistent socket in main(), so the sender can
-   * never report Connected here even if the user has a live audio server. */
-  struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000000L};
-  nanosleep(&delay, NULL);
-  CHECK(rig.connection_status != 2.0f);
-
-  /* Activation resets the ring and the dropout counter. */
-  rig_fill_input(&rig, 30);
-  rig_run(&rig, 30);
-  CHECK(rig.dropout_count == 1.0f);
-  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
-
-  rig.descriptor->deactivate(rig.handle);
-  rig_fill_input(&rig, 8);
-  rig_run(&rig, 8);
-  CHECK(rig.connection_status == 0.0f);
-
-  /* A second activate is a clean restart. */
-  rig.descriptor->activate(rig.handle);
-  rig.descriptor->deactivate(rig.handle);
-  CHECK(rig.connection_status == 0.0f);
-
-  rig_cleanup(&rig);
-  features_clear(&features);
-}
-
 typedef struct {
-  _Alignas(8) uint8_t data[2048];
+  _Alignas(8) uint8_t data[4096];
   size_t   size;
   uint32_t key;
   uint32_t type;
@@ -368,14 +331,15 @@ static const void* fake_retrieve(LV2_State_Handle handle,
   return store->data;
 }
 
-static void extract_sink_name(TestFeatures*  features,
-                              const StateStore* store,
-                              char*          out,
-                              size_t         out_size) {
+static void extract_state_string(TestFeatures*     features,
+                                 const StateStore* store,
+                                 const char*       key_uri,
+                                 char*             out,
+                                 size_t            out_size) {
   const LV2_URID plugin_urid =
     fake_map_uri(&features->map, PLUGIN_URI);
-  const LV2_URID sink_key =
-    fake_map_uri(&features->map, SINK_KEY);
+  const LV2_URID prop_key =
+    fake_map_uri(&features->map, key_uri);
   const LV2_URID object_type =
     fake_map_uri(&features->map, LV2_ATOM__Object);
   const LV2_URID string_type =
@@ -394,21 +358,23 @@ static void extract_sink_name(TestFeatures*  features,
   CHECK(atom->type == object_type);
   CHECK((size_t)atom->size <= store->size - sizeof(LV2_Atom));
 
-  const LV2_Atom* sink_atom = NULL;
+  const LV2_Atom* value_atom = NULL;
   lv2_atom_object_get(
-    (const LV2_Atom_Object*)atom, sink_key, &sink_atom, 0);
-  CHECK(sink_atom != NULL);
-  if (!sink_atom) {
+    (const LV2_Atom_Object*)atom, prop_key, &value_atom, 0);
+  CHECK(value_atom != NULL);
+  if (!value_atom) {
     return;
   }
-  CHECK(sink_atom->type == string_type);
-  if (sink_atom->type != string_type || sink_atom->size == 0) {
+  CHECK(value_atom->type == string_type);
+  if (value_atom->type != string_type || value_atom->size == 0) {
     return;
   }
-  const char* string = (const char*)(sink_atom + 1);
-  CHECK(string[sink_atom->size - 1] == '\0');
-  const size_t copy = sink_atom->size < out_size
-                        ? (size_t)sink_atom->size
+  const char* string =
+    (const char*)(const void*)((const uint8_t*)value_atom +
+                               sizeof(LV2_Atom));
+  CHECK(string[value_atom->size - 1] == '\0');
+  const size_t copy = value_atom->size < out_size
+                        ? (size_t)value_atom->size
                         : out_size - 1;
   memcpy(out, string, copy);
   out[copy] = '\0';
@@ -416,24 +382,35 @@ static void extract_sink_name(TestFeatures*  features,
 
 static void build_state(TestFeatures* features,
                         StateStore*   store,
-                        const char*   sink_name) {
+                        const char*   sink_name,
+                        const char*   server_address) {
   const LV2_URID plugin_urid =
     fake_map_uri(&features->map, PLUGIN_URI);
   const LV2_URID sink_key =
     fake_map_uri(&features->map, SINK_KEY);
+  const LV2_URID server_key =
+    fake_map_uri(&features->map, SERVER_KEY);
   LV2_URID_Map map_iface = features->map_iface;
 
   LV2_Atom_Forge forge;
   lv2_atom_forge_init(&forge, &map_iface);
+  memset(store, 0, sizeof(*store));
   lv2_atom_forge_set_buffer(&forge, store->data, sizeof(store->data));
 
   LV2_Atom_Forge_Frame frame;
   LV2_Atom_Forge_Ref ref =
     lv2_atom_forge_object(&forge, &frame, 0, plugin_urid);
   CHECK(ref != 0);
-  CHECK(lv2_atom_forge_key(&forge, sink_key));
-  CHECK(lv2_atom_forge_string(
-    &forge, sink_name, (uint32_t)strlen(sink_name)));
+  if (sink_name) {
+    CHECK(lv2_atom_forge_key(&forge, sink_key));
+    CHECK(lv2_atom_forge_string(
+      &forge, sink_name, (uint32_t)strlen(sink_name)));
+  }
+  if (server_address) {
+    CHECK(lv2_atom_forge_key(&forge, server_key));
+    CHECK(lv2_atom_forge_string(
+      &forge, server_address, (uint32_t)strlen(server_address)));
+  }
   lv2_atom_forge_pop(&forge, &frame);
 
   const LV2_Atom* atom = lv2_atom_forge_deref(&forge, ref);
@@ -445,6 +422,58 @@ static void build_state(TestFeatures* features,
   store->key = plugin_urid;
   store->type = forge.Object;
   store->has = true;
+}
+
+static void test_activate_deactivate_lifecycle(void) {
+  TestFeatures features;
+  features_init(&features, 1000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+
+  /* Keep the default direct server config away from any real audio server. */
+  const LV2_State_Interface* state =
+    rig.descriptor->extension_data(LV2_STATE__interface);
+  CHECK(state != NULL);
+  if (state) {
+    StateStore isolated;
+    build_state(&features, &isolated, DEFAULT_SINK,
+                "unix:/nonexistent/network-send-test.sock");
+    CHECK(state->restore(
+            rig.handle, fake_retrieve, &isolated, 0, features.features) ==
+          LV2_STATE_SUCCESS);
+  }
+
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+
+  rig.descriptor->activate(rig.handle);
+
+  /* The configured server does not exist, so the sender cannot connect here
+   * even if the user has a live audio server. */
+  struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000000L};
+  nanosleep(&delay, NULL);
+  CHECK(rig.connection_status != 2.0f);
+
+  /* Activation resets the ring and the dropout counter. */
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 1.0f);
+  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
+
+  rig.descriptor->deactivate(rig.handle);
+  rig_fill_input(&rig, 8);
+  rig_run(&rig, 8);
+  CHECK(rig.connection_status == 0.0f);
+
+  /* A second activate is a clean restart. */
+  rig.descriptor->activate(rig.handle);
+  rig.descriptor->deactivate(rig.handle);
+  CHECK(rig.connection_status == 0.0f);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
 }
 
 static void test_state_save_restore(void) {
@@ -466,14 +495,17 @@ static void test_state_save_restore(void) {
 
   StateStore store;
   memset(&store, 0, sizeof(store));
+  char sink[256];
+  char server[512];
 
-  /* Default state. */
+  /* Default state includes both sink and direct PulseAudio server. */
   CHECK(state->save(
           rig.handle, fake_store, &store, 0, features.features) ==
         LV2_STATE_SUCCESS);
-  char sink[256];
-  extract_sink_name(&features, &store, sink, sizeof(sink));
+  extract_state_string(&features, &store, SINK_KEY, sink, sizeof(sink));
+  extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
   CHECK(strcmp(sink, DEFAULT_SINK) == 0);
+  CHECK(strcmp(server, DEFAULT_SERVER) == 0);
 
   const StateStore default_store = store;
 
@@ -489,9 +521,10 @@ static void test_state_save_restore(void) {
   CHECK(round_trip.size == default_store.size);
   CHECK(memcmp(round_trip.data, default_store.data, round_trip.size) == 0);
 
-  /* Custom sink name. */
+  /* Custom sink and server address. */
   StateStore custom;
-  build_state(&features, &custom, "custom.remote_sink");
+  build_state(&features, &custom, "custom.remote_sink",
+              "tcp:10.0.0.25:4713");
   CHECK(state->restore(
           rig.handle, fake_retrieve, &custom, 0, features.features) ==
         LV2_STATE_SUCCESS);
@@ -499,10 +532,40 @@ static void test_state_save_restore(void) {
   CHECK(state->save(
           rig.handle, fake_store, &store, 0, features.features) ==
         LV2_STATE_SUCCESS);
-  extract_sink_name(&features, &store, sink, sizeof(sink));
+  extract_state_string(&features, &store, SINK_KEY, sink, sizeof(sink));
+  extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
   CHECK(strcmp(sink, "custom.remote_sink") == 0);
+  CHECK(strcmp(server, "tcp:10.0.0.25:4713") == 0);
 
-  /* An empty state falls back to the default sink. */
+  /* An empty server address selects the local default server. */
+  StateStore local;
+  build_state(&features, &local, "custom.remote_sink", "");
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &local, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  memset(&store, 0, sizeof(store));
+  CHECK(state->save(
+          rig.handle, fake_store, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
+  CHECK(strcmp(server, "") == 0);
+
+  /* Older state without a server key defaults back to the configured server. */
+  StateStore legacy;
+  build_state(&features, &legacy, "legacy.remote_sink", NULL);
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &legacy, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  memset(&store, 0, sizeof(store));
+  CHECK(state->save(
+          rig.handle, fake_store, &store, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+  extract_state_string(&features, &store, SINK_KEY, sink, sizeof(sink));
+  extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
+  CHECK(strcmp(sink, "legacy.remote_sink") == 0);
+  CHECK(strcmp(server, DEFAULT_SERVER) == 0);
+
+  /* An empty state falls back to both compiled-in defaults. */
   StateStore empty;
   memset(&empty, 0, sizeof(empty));
   CHECK(state->restore(
@@ -512,8 +575,10 @@ static void test_state_save_restore(void) {
   CHECK(state->save(
           rig.handle, fake_store, &store, 0, features.features) ==
         LV2_STATE_SUCCESS);
-  extract_sink_name(&features, &store, sink, sizeof(sink));
+  extract_state_string(&features, &store, SINK_KEY, sink, sizeof(sink));
+  extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
   CHECK(strcmp(sink, DEFAULT_SINK) == 0);
+  CHECK(strcmp(server, DEFAULT_SERVER) == 0);
 
   /* A property with the wrong atom type is rejected. */
   StateStore wrong;
@@ -527,6 +592,20 @@ static void test_state_save_restore(void) {
           rig.handle, fake_retrieve, &wrong, 0, features.features) ==
         LV2_STATE_ERR_BAD_TYPE);
 
+  /* A malformed string property is rejected. */
+  StateStore malformed;
+  memset(&malformed, 0, sizeof(malformed));
+  malformed.has = true;
+  malformed.key = fake_map_uri(&features.map, PLUGIN_URI);
+  malformed.type = fake_map_uri(&features.map, LV2_ATOM__Object);
+  malformed.size = sizeof(LV2_Atom);
+  LV2_Atom* malformed_atom = (LV2_Atom*)malformed.data;
+  malformed_atom->type = malformed.type;
+  malformed_atom->size = 0;
+  CHECK(state->restore(
+          rig.handle, fake_retrieve, &malformed, 0, features.features) ==
+        LV2_STATE_SUCCESS);
+
   /* State requires the URID map feature. */
   const LV2_Feature* no_map[] = {&features.options_feature, NULL};
   CHECK(state->save(rig.handle, fake_store, &store, 0, no_map) ==
@@ -539,7 +618,7 @@ static void test_state_save_restore(void) {
 }
 
 int main(void) {
-  /* Keep the plugin's libpulse client away from any real user audio server. */
+  /* Keep libpulse away from any real user audio server. */
   setenv("PULSE_SERVER", "unix:/nonexistent/network-send-test.sock", 1);
 
   test_passthrough_controls_and_dropouts();

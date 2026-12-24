@@ -11,7 +11,9 @@
 #include <stddef.h>
 
 #define NS_SINK_NAME_MAX 256
+#define NS_SERVER_ADDRESS_MAX 512
 #define NS_DEFAULT_SINK_NAME "tunnel.remote_output"
+#define NS_DEFAULT_SERVER_ADDRESS "tcp:hisense:4713"
 
 /* Values written to the connection_status output control port. */
 typedef enum {
@@ -43,6 +45,14 @@ bool   ns_sender_set_sink_name(ns_sender* sender, const char* name);
 size_t ns_sender_get_sink_name(const ns_sender* sender,
                                char*             out,
                                size_t            out_size);
+
+/* PulseAudio server address passed to pa_context_connect() (for example
+ * "tcp:hisense:4713").  An empty address selects libpulse's default local
+ * server.  Changing the address while connected makes the sender reconnect. */
+bool   ns_sender_set_server_address(ns_sender* sender, const char* address);
+size_t ns_sender_get_server_address(const ns_sender* sender,
+                                    char*             out,
+                                    size_t            out_size);
 
 ns_connection_status ns_sender_status(const ns_sender* sender);
 void                 ns_sender_set_auto_reconnect(ns_sender* sender,

@@ -50,6 +50,7 @@ struct ns_sender {
   _Atomic uint32_t status;
   _Atomic uint32_t config_generation;
   char             sink_name[NS_SINK_NAME_MAX];
+  char             server_address[NS_SERVER_ADDRESS_MAX];
 
   bool              has_log;
   const LV2_Log_Log* log;
@@ -134,18 +135,28 @@ static bool sender_wait(ns_sender* sender, uint32_t ms) {
   return stopped;
 }
 
-static uint32_t snapshot_sink(ns_sender* sender,
-                              char*      out,
-                              size_t     out_size) {
+static size_t copy_locked_string(const char* source,
+                                 char*       out,
+                                 size_t      out_size) {
+  const size_t length = strlen(source);
+  if (out && out_size > 0) {
+    const size_t copy = length < out_size - 1 ? length : out_size - 1;
+    memcpy(out, source, copy);
+    out[copy] = '\0';
+  }
+  return length;
+}
+
+static uint32_t snapshot_config(ns_sender* sender,
+                                char*      sink_out,
+                                size_t     sink_size,
+                                char*      server_out,
+                                size_t     server_size) {
   pthread_mutex_lock(&sender->lock);
   const uint32_t generation =
     atomic_load_explicit(&sender->config_generation, memory_order_acquire);
-  if (out_size > 0) {
-    const size_t n = strlen(sender->sink_name);
-    const size_t copy = n < out_size - 1 ? n : out_size - 1;
-    memcpy(out, sender->sink_name, copy);
-    out[copy] = '\0';
-  }
+  copy_locked_string(sender->sink_name, sink_out, sink_size);
+  copy_locked_string(sender->server_address, server_out, server_size);
   pthread_mutex_unlock(&sender->lock);
   return generation;
 }
@@ -270,6 +281,7 @@ static bool pump_until_ready(ns_sender*        sender,
 static bool connection_open(ns_sender*        sender,
                             pulse_connection* connection,
                             const char*       sink_name,
+                            const char*       server_address,
                             uint32_t          generation) {
   pulse_attempt* state = &connection->state;
   memset(connection, 0, sizeof(*connection));
@@ -289,10 +301,12 @@ static bool connection_open(ns_sender*        sender,
   pa_context_set_state_callback(
     connection->context, context_state_callback, state);
 
-  /* Only talk to an already running local server (PipeWire's PulseAudio
-   * compatibility layer); never autospawn a plain PulseAudio daemon. */
+  /* Talk to the configured PulseAudio server, or the default local server
+   * when the address is empty.  Never autospawn a plain PulseAudio daemon. */
+  const char* const server =
+    server_address && server_address[0] != '\0' ? server_address : NULL;
   if (pa_context_connect(connection->context,
-                         NULL,
+                         server,
                          PA_CONTEXT_NOAUTOSPAWN,
                          NULL) < 0) {
     state->error = pa_context_errno(connection->context);
@@ -440,14 +454,16 @@ static void stream_audio(ns_sender*        sender,
 
 static void log_failure(ns_sender* sender,
                         const char* sink_name,
+                        const char* server_address,
                         int         error) {
   if (error == 0) {
     error = PA_ERR_UNKNOWN;
   }
   sender_log(sender,
              sender->log_warning_urid,
-             "Network Send: sink \"%s\": %s",
+             "Network Send: sink \"%s\" on \"%s\": %s",
              sink_name,
+             server_address[0] ? server_address : "(default)",
              pa_strerror(error));
 }
 
@@ -472,8 +488,13 @@ static void* sender_thread(void* argument) {
 
   while (!is_stopping(sender)) {
     char sink_name[NS_SINK_NAME_MAX];
+    char server_address[NS_SERVER_ADDRESS_MAX];
     const uint32_t generation =
-      snapshot_sink(sender, sink_name, sizeof(sink_name));
+      snapshot_config(sender,
+                      sink_name,
+                      sizeof(sink_name),
+                      server_address,
+                      sizeof(server_address));
 
     if (first_attempt) {
       set_status(sender, NS_STATUS_CONNECTING);
@@ -482,8 +503,8 @@ static void* sender_thread(void* argument) {
     }
 
     pulse_connection connection;
-    const bool connected =
-      connection_open(sender, &connection, sink_name, generation);
+    const bool connected = connection_open(
+      sender, &connection, sink_name, server_address, generation);
     first_attempt = false;
 
     if (connected && !is_stopping(sender) &&
@@ -492,8 +513,9 @@ static void* sender_thread(void* argument) {
       backoff_ms = NS_BACKOFF_INITIAL_MS;
       sender_log(sender,
                  sender->log_warning_urid,
-                 "Network Send: connected to sink \"%s\"",
-                 sink_name);
+                 "Network Send: connected to sink \"%s\" on \"%s\"",
+                 sink_name,
+                 server_address[0] ? server_address : "(default)");
       stream_audio(sender, &connection, generation);
     }
 
@@ -512,7 +534,7 @@ static void* sender_thread(void* argument) {
       continue;
     }
 
-    log_failure(sender, sink_name, error);
+    log_failure(sender, sink_name, server_address, error);
 
     if (!auto_reconnect_enabled(sender)) {
       set_status(sender, NS_STATUS_ERROR);
@@ -595,6 +617,9 @@ ns_sender* ns_sender_new(ns_ring*                 ring,
   atomic_init(&sender->status, NS_STATUS_DISCONNECTED);
   atomic_init(&sender->config_generation, 1);
   memcpy(sender->sink_name, default_sink_name, strlen(default_sink_name) + 1);
+  memcpy(sender->server_address,
+         NS_DEFAULT_SERVER_ADDRESS,
+         strlen(NS_DEFAULT_SERVER_ADDRESS) + 1);
 
   pthread_condattr_t cond_attr;
   if (pthread_mutex_init(&sender->lock, NULL) != 0) {
@@ -706,12 +731,45 @@ size_t ns_sender_get_sink_name(const ns_sender* sender,
   }
   ns_sender* mutable_sender = (ns_sender*)sender;
   pthread_mutex_lock(&mutable_sender->lock);
-  const size_t length = strlen(mutable_sender->sink_name);
-  if (out && out_size > 0) {
-    const size_t copy = length < out_size - 1 ? length : out_size - 1;
-    memcpy(out, mutable_sender->sink_name, copy);
-    out[copy] = '\0';
+  const size_t length =
+    copy_locked_string(mutable_sender->sink_name, out, out_size);
+  pthread_mutex_unlock(&mutable_sender->lock);
+  return length;
+}
+
+bool ns_sender_set_server_address(ns_sender* sender, const char* address) {
+  if (!sender) {
+    return false;
   }
+  if (!address) {
+    address = "";
+  }
+  const size_t length = strlen(address);
+  if (length >= NS_SERVER_ADDRESS_MAX) {
+    return false;
+  }
+
+  pthread_mutex_lock(&sender->lock);
+  if (strcmp(sender->server_address, address) != 0) {
+    memcpy(sender->server_address, address, length + 1);
+    atomic_fetch_add_explicit(
+      &sender->config_generation, 1, memory_order_release);
+    pthread_cond_broadcast(&sender->wake);
+  }
+  pthread_mutex_unlock(&sender->lock);
+  return true;
+}
+
+size_t ns_sender_get_server_address(const ns_sender* sender,
+                                    char*            out,
+                                    size_t           out_size) {
+  if (!sender) {
+    return 0;
+  }
+  ns_sender* mutable_sender = (ns_sender*)sender;
+  pthread_mutex_lock(&mutable_sender->lock);
+  const size_t length =
+    copy_locked_string(mutable_sender->server_address, out, out_size);
   pthread_mutex_unlock(&mutable_sender->lock);
   return length;
 }

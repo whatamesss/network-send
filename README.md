@@ -3,9 +3,10 @@
 **Network Send** is a stereo LV2 audio effect that sends a copy of its input to
 a remote output while leaving the local signal untouched. It is intended for
 the master bus of a host such as Ardour: local playback continues normally,
-and the same audio is streamed to a PipeWire/PulseAudio ready sink (by default
-`tunnel.remote_output`, such as a `module-tunnel-sink` pointing at a remote
-speaker or MPD/PulseMPD endpoint).
+and the same audio is streamed directly to a configured PulseAudio server
+(by default `tcp:hisense:4713`) as native-endian float32 stereo at the
+project's sample rate. This bypasses the host PipeWire/PulseAudio graph, so a
+48 kHz host sound device does not force a 96 kHz session through resampling.
 
 - Plugin URI: `urn:whatamesss:lv2:network-send`
 - License: MIT
@@ -16,7 +17,7 @@ speaker or MPD/PulseMPD endpoint).
 audio L/R in ──┬──────────────────────────────► audio L/R out (unmodified)
                │
                └─ gain / mute ─► lock-free ring ─► sender thread ─► libpulse
-                                                     (PipeWire/PulseAudio)
+                                                     (configured server)
 ```
 
 The audio callback only copies input to output and pushes samples into a
@@ -66,24 +67,35 @@ queued beforehand is also discarded so the stream starts live.
 
 The dropout counter is reset on each activation.
 
-## Sink name
+## PulseAudio server and sink name
 
-The stream targets a named sink; the default is `tunnel.remote_output`. The
-name is plugin state (LV2 State interface), stored under the key
-`urn:whatamesss:lv2:network-send#sinkName` in a saved atom object keyed by
-`urn:whatamesss:lv2:network-send`. When a host restores an empty state, the
-sink name resets to the default. The plugin has no dedicated UI or sink-name
-control port.
+The sender connects directly to the PulseAudio server address selected by
+plugin state. The address is stored under
+`urn:whatamesss:lv2:network-send#serverAddress` in the same saved atom object
+as the sink name (`urn:whatamesss:lv2:network-send#sinkName`), both keyed by
+`urn:whatamesss:lv2:network-send`. The default server is
+`tcp:hisense:4713`; set the state property to another address such as
+`tcp:10.0.0.25:4713`, or to an empty string to use libpulse's default local
+server instead. Changing the address reconnects the stream.
 
-Create the sink before enabling the plugin, for example with
-`module-tunnel-sink` on PulseAudio or PipeWire's pulse compatibility layer:
+The stream also targets a named sink; the default is `tunnel.remote_output`.
+When connected directly to PulseMPD the remote server ignores the sink name
+and plays the stream through its default output at the project sample rate.
+For a local PulseAudio/PipeWire server, create the sink before enabling the
+plugin, for example with `module-tunnel-sink`:
 
 ```
 pactl load-module module-tunnel-sink server=tcp:<host>:<port> sink_name=tunnel.remote_output
 ```
 
-(For PulseMPD, `<host>:<port>` is the TCP PulseAudio endpoint, default port
-4713.)
+When a host restores an empty state, both the sink name and server address
+reset to their defaults. The plugin has no dedicated UI or configuration
+control ports.
+
+PulseMPD currently accepts only one client at a time. Before using the direct
+plugin connection, unload the host `module-tunnel-sink` (for example with
+`./scripts/pulsempd-tunnel.sh --disable` on the host) so the plugin is the only
+PulseMPD client.
 
 ## Building and installing
 
@@ -142,8 +154,10 @@ A custom compiler can be selected in the usual Meson way, e.g.
 
 ## Using in Ardour
 
-1. Create the target sink (default `tunnel.remote_output`) on the local
-   PipeWire/PulseAudio server.
+1. For direct PulseMPD output, unload any host tunnel client so PulseMPD's
+   single-client slot is free. For local tunnel output, create the target sink
+   (default `tunnel.remote_output`) and set the plugin state `#serverAddress`
+   to an empty string.
 2. Install the bundle into a directory Ardour scans (for example
    `$HOME/.lv2` or the system LV2 directory) and restart Ardour.
 3. Insert **Network Send** as a stereo effect on the master bus.
@@ -200,12 +214,15 @@ Common causes:
 
 ## Limitations
 
-- The sender talks to an already running local PipeWire/PulseAudio server
-  (`PA_CONTEXT_NOAUTOSPAWN`); it will not start a plain PulseAudio daemon.
+- The sender talks to an already running PulseAudio server at the configured
+  address (`PA_CONTEXT_NOAUTOSPAWN`); it will not start a plain PulseAudio
+  daemon. Leave the server address empty to use the default local server.
 - The audio callback assumes 64-bit atomic operations are lock-free (true on
   the usual 64-bit x86/ARM targets) to honor the hard real-time claim.
 - The ring buffers the configured maximum duration in memory at instantiate
   time; 2000 ms at very high sample rates uses correspondingly more memory.
-- Stream format is fixed to native-endian float32 stereo at the plugin's
-  sample rate; the server converts if its sink uses another format.
+- Stream format is native-endian float32 stereo at the plugin's project
+  sample rate, matching LV2 audio buffers. PulseMPD accepts it directly and
+  converts to the USB DAC format; a regular PulseAudio sink may resample or
+  convert it if its format differs.
 - The plugin has no graphical UI; hosts expose the control ports generically.

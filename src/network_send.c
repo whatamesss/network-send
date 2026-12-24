@@ -20,6 +20,7 @@
 
 #define NS_PLUGIN_URI "urn:whatamesss:lv2:network-send"
 #define NS_SINK_STATE_KEY NS_PLUGIN_URI "#sinkName"
+#define NS_SERVER_STATE_KEY NS_PLUGIN_URI "#serverAddress"
 
 #define NS_DEFAULT_SAMPLE_RATE 48000.0
 #define NS_MAX_SAMPLE_RATE 1536000.0
@@ -337,6 +338,28 @@ static void cleanup(LV2_Handle instance) {
   free(self);
 }
 
+static LV2_State_Status state_string_value(const LV2_Atom* atom,
+                                           uint32_t        string_type,
+                                           bool            allow_empty,
+                                           char*           out,
+                                           size_t          out_size) {
+  if (!atom || atom->type != string_type || atom->size == 0) {
+    return LV2_STATE_ERR_BAD_TYPE;
+  }
+  const char* const string =
+    (const char*)(const void*)((const uint8_t*)atom + sizeof(LV2_Atom));
+  if (string[atom->size - 1] != '\0') {
+    return LV2_STATE_ERR_BAD_TYPE;
+  }
+  const size_t length = strnlen(string, atom->size);
+  if (length >= out_size || (length == 0 && !allow_empty)) {
+    return LV2_STATE_ERR_BAD_TYPE;
+  }
+  memcpy(out, string, length);
+  out[length] = '\0';
+  return LV2_STATE_SUCCESS;
+}
+
 static LV2_State_Status state_save(LV2_Handle                instance,
                                    LV2_State_Store_Function  store,
                                    LV2_State_Handle          handle,
@@ -353,15 +376,19 @@ static LV2_State_Status state_save(LV2_Handle                instance,
 
   const LV2_URID plugin_urid = map->map(map->handle, NS_PLUGIN_URI);
   const LV2_URID sink_key    = map->map(map->handle, NS_SINK_STATE_KEY);
-  if (plugin_urid == 0 || sink_key == 0) {
+  const LV2_URID server_key  = map->map(map->handle, NS_SERVER_STATE_KEY);
+  if (plugin_urid == 0 || sink_key == 0 || server_key == 0) {
     return LV2_STATE_ERR_UNKNOWN;
   }
 
   char sink_name[NS_SINK_NAME_MAX];
+  char server_address[NS_SERVER_ADDRESS_MAX];
   (void)ns_sender_get_sink_name(
     self->sender, sink_name, sizeof(sink_name));
+  (void)ns_sender_get_server_address(
+    self->sender, server_address, sizeof(server_address));
 
-  _Alignas(8) uint8_t buffer[1024];
+  _Alignas(8) uint8_t buffer[4096];
   LV2_Atom_Forge forge;
   lv2_atom_forge_init(&forge, map);
   lv2_atom_forge_set_buffer(&forge, buffer, sizeof(buffer));
@@ -373,17 +400,22 @@ static LV2_State_Status state_save(LV2_Handle                instance,
     return LV2_STATE_ERR_NO_SPACE;
   }
 
-  const bool wrote_key   = lv2_atom_forge_key(&forge, sink_key);
-  const bool wrote_value = wrote_key && lv2_atom_forge_string(
-                                        &forge,
-                                        sink_name,
-                                        (uint32_t)strlen(sink_name));
+  const bool wrote =
+    lv2_atom_forge_key(&forge, sink_key) &&
+    lv2_atom_forge_string(
+      &forge, sink_name, (uint32_t)strlen(sink_name)) &&
+    lv2_atom_forge_key(&forge, server_key) &&
+    lv2_atom_forge_string(
+      &forge, server_address, (uint32_t)strlen(server_address));
   lv2_atom_forge_pop(&forge, &frame);
-  if (!wrote_value) {
+  if (!wrote) {
     return LV2_STATE_ERR_NO_SPACE;
   }
 
   const LV2_Atom* atom = lv2_atom_forge_deref(&forge, ref);
+  if (!atom) {
+    return LV2_STATE_ERR_NO_SPACE;
+  }
   return store(handle,
                plugin_urid,
                atom,
@@ -408,10 +440,11 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
 
   const LV2_URID plugin_urid  = map->map(map->handle, NS_PLUGIN_URI);
   const LV2_URID sink_key     = map->map(map->handle, NS_SINK_STATE_KEY);
+  const LV2_URID server_key   = map->map(map->handle, NS_SERVER_STATE_KEY);
   const LV2_URID object_type  = map->map(map->handle, LV2_ATOM__Object);
   const LV2_URID string_type  = map->map(map->handle, LV2_ATOM__String);
-  if (plugin_urid == 0 || sink_key == 0 || object_type == 0 ||
-      string_type == 0) {
+  if (plugin_urid == 0 || sink_key == 0 || server_key == 0 ||
+      object_type == 0 || string_type == 0) {
     return LV2_STATE_ERR_UNKNOWN;
   }
 
@@ -421,9 +454,11 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
   const void* value =
     retrieve(handle, plugin_urid, &size, &type, &value_flags);
 
-  /* An empty state resets the sink to the compiled-in default. */
+  /* An empty state resets the configuration to the compiled-in defaults. */
   if (!value) {
     (void)ns_sender_set_sink_name(self->sender, NS_DEFAULT_SINK_NAME);
+    (void)ns_sender_set_server_address(
+      self->sender, NS_DEFAULT_SERVER_ADDRESS);
     return LV2_STATE_SUCCESS;
   }
   if (type != object_type || size < sizeof(LV2_Atom)) {
@@ -436,32 +471,43 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
   }
 
   const LV2_Atom* sink_atom = NULL;
+  const LV2_Atom* server_atom = NULL;
   lv2_atom_object_get(
-    (const LV2_Atom_Object*)atom, sink_key, &sink_atom, 0);
-  if (!sink_atom) {
-    (void)ns_sender_set_sink_name(self->sender, NS_DEFAULT_SINK_NAME);
-    return LV2_STATE_SUCCESS;
-  }
-  if (sink_atom->type != string_type || sink_atom->size == 0) {
-    return LV2_STATE_ERR_BAD_TYPE;
-  }
-
-  const char* const string =
-    (const char*)(const void*)((const uint8_t*)sink_atom +
-                               sizeof(LV2_Atom));
-  const size_t string_size = sink_atom->size;
-  if (string[string_size - 1] != '\0') {
-    return LV2_STATE_ERR_BAD_TYPE;
-  }
-  const size_t length = strnlen(string, string_size);
-  if (length == 0 || length >= NS_SINK_NAME_MAX) {
-    return LV2_STATE_ERR_BAD_TYPE;
-  }
+    (const LV2_Atom_Object*)atom,
+    sink_key, &sink_atom,
+    server_key, &server_atom,
+    0);
 
   char sink_name[NS_SINK_NAME_MAX];
-  memcpy(sink_name, string, length);
-  sink_name[length] = '\0';
+  char server_address[NS_SERVER_ADDRESS_MAX];
+  LV2_State_Status status = LV2_STATE_SUCCESS;
+
+  if (sink_atom) {
+    status = state_string_value(
+      sink_atom, string_type, false, sink_name, sizeof(sink_name));
+    if (status != LV2_STATE_SUCCESS) {
+      return status;
+    }
+  } else {
+    memcpy(sink_name, NS_DEFAULT_SINK_NAME, strlen(NS_DEFAULT_SINK_NAME) + 1);
+  }
+
+  if (server_atom) {
+    status = state_string_value(
+      server_atom, string_type, true, server_address, sizeof(server_address));
+    if (status != LV2_STATE_SUCCESS) {
+      return status;
+    }
+  } else {
+    memcpy(server_address,
+           NS_DEFAULT_SERVER_ADDRESS,
+           strlen(NS_DEFAULT_SERVER_ADDRESS) + 1);
+  }
+
   if (!ns_sender_set_sink_name(self->sender, sink_name)) {
+    return LV2_STATE_ERR_UNKNOWN;
+  }
+  if (!ns_sender_set_server_address(self->sender, server_address)) {
     return LV2_STATE_ERR_UNKNOWN;
   }
   return LV2_STATE_SUCCESS;

@@ -14,7 +14,7 @@
     doap:name "Network Send" ;
     doap:license <https://opensource.org/licenses/MIT> ;
     doap:shortdesc "Sends a stereo copy of the signal to a network tunnel sink"@en ;
-    doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream directed at a named PipeWire tunnel sink (default "tunnel.remote_output")."""@en ;
+    doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream at the project sample rate on a configured PulseAudio server (default "tcp:hisense:4713"), optionally targeting a named sink (default "tunnel.remote_output")."""@en ;
     lv2:extensionData state:interface ;
     lv2:requiredFeature urid:map ;
     lv2:optionalFeature log:log ,
