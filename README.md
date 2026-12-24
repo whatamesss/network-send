@@ -11,6 +11,10 @@ project's sample rate. This bypasses the host PipeWire/PulseAudio graph, so a
 - Plugin URI: `urn:whatamesss:lv2:network-send`
 - License: MIT
 
+## Screenshot
+
+![Network Send UI](docs/screenshots/network-send.png)
+
 ## Signal flow
 
 ```
