@@ -476,32 +476,42 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
   float* const       out_r = self->audio_out_r;
   const size_t       bytes = (size_t)sample_count * sizeof(float);
 
+  /* Treat a mono connection (one side unconnected) as a centered stereo
+   * source so the plugin also works on mono host channels. */
+  const float* const left  = in_l ? in_l : in_r;
+  const float* const right = in_r ? in_r : in_l;
+
   /* Pass-through first: local playback is never interrupted or altered by
    * the network copy, gain, or mute. */
-  if (out_l && out_r) {
-    if (in_l && in_r) {
-      if (out_l != in_l) {
-        memcpy(out_l, in_l, bytes);
-      }
-      if (out_r != in_r) {
-        memcpy(out_r, in_r, bytes);
+  if (out_l) {
+    if (left) {
+      if (out_l != left) {
+        memcpy(out_l, left, bytes);
       }
     } else {
       memset(out_l, 0, bytes);
+    }
+  }
+  if (out_r) {
+    if (right) {
+      if (out_r != right) {
+        memcpy(out_r, right, bytes);
+      }
+    } else {
       memset(out_r, 0, bytes);
     }
   }
 
   /* Queue the processed network copy.  Mute and gain affect only this copy. */
   const float mute = finite_or(self->mute ? *self->mute : 0.0f, 0.0f);
-  if (in_l && in_r && mute < 0.5f && !bypassed) {
+  if (left && right && mute < 0.5f && !bypassed) {
     const float gain_db = clamp_float(
       finite_or(self->gain_db ? *self->gain_db : NS_DEFAULT_GAIN_DB,
                 NS_DEFAULT_GAIN_DB),
       NS_MIN_GAIN_DB,
       NS_MAX_GAIN_DB);
     const float gain = expf(gain_db * NS_DB_TO_LINEAR);
-    (void)ns_ring_push(self->ring, in_l, in_r, sample_count, gain);
+    (void)ns_ring_push(self->ring, left, right, sample_count, gain);
   }
 
   const int status = bypassed

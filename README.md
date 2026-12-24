@@ -31,6 +31,10 @@ dedicated thread polls libpulse and writes interleaved stereo float32 frames
 to a playback stream opened with `pa_stream_connect_playback()` and an
 explicit sink name.
 
+If the host connects the plugin on a mono channel (only the left input/output
+ports, or one input side unconnected), the mono signal is used for both stereo
+channels and pass-through still works.
+
 Output gain and mute affect **only the network copy**; the pass-through output
 is always identical to the input. The bundled X11 UI exposes the host and sink
 fields together with gain and ring-buffer sliders, mute and auto-reconnect

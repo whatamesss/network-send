@@ -274,6 +274,30 @@ static void test_passthrough_controls_and_dropouts(void) {
   features_clear(&features);
 }
 
+static void test_mono_channel_fallback(void) {
+  TestFeatures features;
+  features_init(&features, 1000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 1000.0f, 20.0f, 0.0f, 0.0f, 1.0f);
+  rig.descriptor->connect_port(rig.handle, PORT_AUDIO_IN_R, NULL);
+
+  /* Mono input to stereo outputs duplicates the signal to the right side. */
+  rig_fill_input(&rig, 10);
+  rig_run(&rig, 10);
+  CHECK(memcmp(rig.out_l, rig.in_l, 10 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_l, 10 * sizeof(float)) == 0);
+
+  /* Mono in/out with the right output unconnected still passes audio. */
+  rig.descriptor->connect_port(rig.handle, PORT_AUDIO_OUT_R, NULL);
+  rig_fill_input(&rig, 10);
+  rig_run(&rig, 10);
+  CHECK(memcmp(rig.out_l, rig.in_l, 10 * sizeof(float)) == 0);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
+}
+
 static void test_sample_rate_sources(void) {
   TestFeatures features;
   features_init(&features, 1000.0f);
@@ -741,6 +765,7 @@ int main(void) {
   setenv("PULSE_SERVER", "unix:/nonexistent/network-send-test.sock", 1);
 
   test_passthrough_controls_and_dropouts();
+  test_mono_channel_fallback();
   test_sample_rate_sources();
   test_activate_deactivate_lifecycle();
   test_state_save_restore();
