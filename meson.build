@@ -6,12 +6,12 @@ project(
   default_options: [
     'c_std=c11',
     'warning_level=3',
-    'werror=true',
+    'werror=false',
     'buildtype=release',
   ],
 )
 
-add_project_arguments('-D_GNU_SOURCE', language: 'c')
+add_project_arguments('-D_GNU_SOURCE', '-Werror', language: 'c')
 
 cc = meson.get_compiler('c')
 lv2_include = include_directories('vendor/lv2/include')

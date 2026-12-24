@@ -592,7 +592,7 @@ static void test_state_save_restore(void) {
           rig.handle, fake_retrieve, &wrong, 0, features.features) ==
         LV2_STATE_ERR_BAD_TYPE);
 
-  /* A malformed string property is rejected. */
+  /* An empty object state is accepted and restores defaults. */
   StateStore malformed;
   memset(&malformed, 0, sizeof(malformed));
   malformed.has = true;
