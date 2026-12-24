@@ -34,7 +34,7 @@ is always identical to the input.
 
 | Control | Range | Default | Notes |
 | --- | --- | --- | --- |
-| `buffer_ms` | 20–2000 ms | 200 ms | Effective ring capacity. The ring is allocated once for the maximum duration; changing this control only adjusts the usable capacity. |
+| `buffer_ms` | 20–2000 ms | 200 ms | Sender-side ring capacity between the audio callback and the network thread. It is not PulseMPD's remote queue buffer and not the host tunnel latency. The ring is allocated once for the maximum duration; changing this control only adjusts the usable capacity. |
 | `gain_db` | -60 to +12 dB | 0 dB | Applied to the network copy before queueing. |
 | `mute` | 0/1 | 0 | Mutes the network copy only. |
 | `auto_reconnect` | 0/1 | 1 | Retry failed connections using backoff (500 ms doubling to 5 s). |

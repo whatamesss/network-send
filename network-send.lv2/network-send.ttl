@@ -47,13 +47,13 @@
         a lv2:InputPort, lv2:ControlPort ;
         lv2:index 4 ;
         lv2:symbol "buffer_ms" ;
-        lv2:name "Buffer duration (ms)" ;
+        lv2:name "Sender ring buffer (ms)" ;
         lv2:default 200.0 ;
         lv2:minimum 20.0 ;
         lv2:maximum 2000.0 ;
         lv2:portProperty lv2:integer ;
         units:unit units:ms ;
-        rdfs:comment "Maximum amount of audio the lock-free ring can hold between the audio callback and the network thread. On overflow, the newest incoming frames are dropped, the stale backlog is discarded, and the dropout counter increments."@en ;
+        rdfs:comment "Maximum amount of audio the local lock-free ring can hold between the audio callback and the network thread. This is a sender-side capacity, separate from PulseMPD's remote queue buffer and from the host tunnel latency. On overflow, the newest incoming frames are dropped, the stale backlog is discarded, and the dropout counter increments."@en ;
     ], [
         a lv2:InputPort, lv2:ControlPort ;
         lv2:index 5 ;
