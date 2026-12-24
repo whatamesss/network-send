@@ -18,11 +18,11 @@
     doap:license <https://opensource.org/licenses/MIT> ;
     doap:developer [
         a foaf:Person ;
-        foaf:name "what-a-mess" ;
+        foaf:name "whatamesss" ;
     ] ;
     doap:maintainer [
         a foaf:Person ;
-        foaf:name "what-a-mess" ;
+        foaf:name "whatamesss" ;
     ] ;
     doap:shortdesc "Sends a stereo copy of the signal to a configured PulseAudio server"@en ;
     doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream at the project sample rate on a configured PulseAudio server (default "tcp:hisense:4713"), optionally targeting a named sink (default "tunnel.remote_output")."""@en ;
