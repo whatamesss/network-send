@@ -31,7 +31,8 @@ printf '\n'
 printf '== Installed bundle ==\n'
 if [ -d "$bundle_dir" ]; then
     ls -l "$bundle_dir"
-    for file in manifest.ttl network-send.ttl network-send.so; do
+    for file in manifest.ttl network-send.ttl network-send-ui.ttl \
+        network-send.so network-send-ui.so; do
         if [ ! -f "$bundle_dir/$file" ]; then
             printf 'MISSING: %s\n' "$bundle_dir/$file"
             status=1
@@ -42,7 +43,7 @@ else
     status=1
 fi
 if [ -f "$HOME/.lv2/manifest.ttl" ] || [ -f "$HOME/.lv2/network-send.ttl" ] \
-   || [ -f "$HOME/.lv2/network-send.so" ]; then
+   || [ -f "$HOME/.lv2/network-send.so" ] || [ -f "$HOME/.lv2/network-send-ui.so" ]; then
     printf 'WARNING: Network Send files were copied directly into %s.\n' "$HOME/.lv2"
     printf 'They must instead be inside %s/.lv2/network-send.lv2/.\n' "$HOME"
     status=1

@@ -1,7 +1,13 @@
 @prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .
 
 <urn:whatamesss:lv2:network-send>
     a lv2:Plugin ;
     lv2:binary <network-send.so> ;
     rdfs:seeAlso <network-send.ttl> .
+
+<urn:whatamesss:lv2:network-send#ui>
+    a ui:X11UI ;
+    ui:binary <network-send-ui.so> ;
+    rdfs:seeAlso <network-send-ui.ttl> .

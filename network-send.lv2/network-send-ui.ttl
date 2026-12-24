@@ -1,0 +1,14 @@
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix ui:   <http://lv2plug.in/ns/extensions/ui#> .
+
+<urn:whatamesss:lv2:network-send#ui>
+    lv2:requiredFeature <http://lv2plug.in/ns/ext/urid#map> ;
+    lv2:optionalFeature ui:parent ,
+                        ui:resize ;
+    lv2:extensionData ui:idleInterface ;
+    ui:windowTitle "Network Send" ;
+    ui:portNotification [
+        ui:plugin <urn:whatamesss:lv2:network-send> ;
+        lv2:symbol "config_out" ;
+        ui:protocol <http://lv2plug.in/ns/ext/atom#eventTransfer> ;
+    ] .

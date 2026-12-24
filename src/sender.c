@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -145,6 +146,88 @@ static size_t copy_locked_string(const char* source,
     out[copy] = '\0';
   }
   return length;
+}
+
+static void trim_host_text(const char* input, char* out, size_t out_size) {
+  if (!out || out_size == 0) {
+    return;
+  }
+  if (!input) {
+    input = "";
+  }
+  while (*input == ' ' || *input == '\t' || *input == '\r' || *input == '\n') {
+    ++input;
+  }
+  size_t length = strlen(input);
+  while (length > 0 &&
+         (input[length - 1] == ' ' || input[length - 1] == '\t' ||
+          input[length - 1] == '\r' || input[length - 1] == '\n')) {
+    --length;
+  }
+  const size_t copy = length < out_size - 1 ? length : out_size - 1;
+  memcpy(out, input, copy);
+  out[copy] = '\0';
+}
+
+static void normalize_host_text(const char* input, char* out, size_t out_size) {
+  char trimmed[NS_SERVER_ADDRESS_MAX];
+  trim_host_text(input, trimmed, sizeof(trimmed));
+  if (trimmed[0] == '\0' ||
+      strcmp(trimmed, NS_DEFAULT_SERVER_HOST) == 0 ||
+      strcmp(trimmed, NS_DEFAULT_SERVER_ADDRESS) == 0) {
+    snprintf(out, out_size, "%s", NS_DEFAULT_SERVER_HOST);
+  } else {
+    snprintf(out, out_size, "%s", trimmed);
+  }
+}
+
+static bool has_server_scheme(const char* host) {
+  return strncmp(host, "tcp:", 4) == 0 ||
+         strncmp(host, "tcp4:", 5) == 0 ||
+         strncmp(host, "tcp6:", 5) == 0 ||
+         strncmp(host, "unix:", 5) == 0;
+}
+
+/*
+ * Convert the configured host into a libpulse server string.  Plain hostnames
+ * and IPv4 addresses use TCP port 4713; an explicit host:port, bracketed IPv6
+ * literal, or full tcp:/unix: address is preserved.
+ */
+static void format_pulse_server(const char* host, char* out, size_t out_size) {
+  char trimmed[NS_SERVER_ADDRESS_MAX];
+  trim_host_text(host, trimmed, sizeof(trimmed));
+  if (trimmed[0] == '\0') {
+    snprintf(out, out_size, "%s", NS_DEFAULT_SERVER_ADDRESS);
+    return;
+  }
+  if (has_server_scheme(trimmed)) {
+    snprintf(out, out_size, "%s", trimmed);
+    return;
+  }
+
+  if (trimmed[0] == '[') {
+    const char* close = strchr(trimmed, ']');
+    if (close && close[1] == ':') {
+      snprintf(out, out_size, "tcp:%s", trimmed);
+    } else {
+      snprintf(out, out_size, "tcp:%s:%d", trimmed, NS_DEFAULT_SERVER_PORT);
+    }
+    return;
+  }
+
+  size_t colons = 0;
+  for (const char* p = trimmed; *p; ++p) {
+    if (*p == ':') {
+      ++colons;
+    }
+  }
+  if (colons == 0) {
+    snprintf(out, out_size, "tcp:%s:%d", trimmed, NS_DEFAULT_SERVER_PORT);
+  } else if (colons == 1) {
+    snprintf(out, out_size, "tcp:%s", trimmed);
+  } else {
+    snprintf(out, out_size, "tcp:[%s]:%d", trimmed, NS_DEFAULT_SERVER_PORT);
+  }
 }
 
 static uint32_t snapshot_config(ns_sender* sender,
@@ -301,12 +384,12 @@ static bool connection_open(ns_sender*        sender,
   pa_context_set_state_callback(
     connection->context, context_state_callback, state);
 
-  /* Talk to the configured PulseAudio server, or the default local server
-   * when the address is empty.  Never autospawn a plain PulseAudio daemon. */
-  const char* const server =
-    server_address && server_address[0] != '\0' ? server_address : NULL;
+  /* Talk to the configured PulseAudio server; plain hostnames/IPs use TCP
+   * port 4713.  Never autospawn a plain PulseAudio daemon. */
+  char pulse_server[NS_SERVER_ADDRESS_MAX + 64];
+  format_pulse_server(server_address, pulse_server, sizeof(pulse_server));
   if (pa_context_connect(connection->context,
-                         server,
+                         pulse_server,
                          PA_CONTEXT_NOAUTOSPAWN,
                          NULL) < 0) {
     state->error = pa_context_errno(connection->context);
@@ -618,8 +701,8 @@ ns_sender* ns_sender_new(ns_ring*                 ring,
   atomic_init(&sender->config_generation, 1);
   memcpy(sender->sink_name, default_sink_name, strlen(default_sink_name) + 1);
   memcpy(sender->server_address,
-         NS_DEFAULT_SERVER_ADDRESS,
-         strlen(NS_DEFAULT_SERVER_ADDRESS) + 1);
+         NS_DEFAULT_SERVER_HOST,
+         strlen(NS_DEFAULT_SERVER_HOST) + 1);
 
   pthread_condattr_t cond_attr;
   if (pthread_mutex_init(&sender->lock, NULL) != 0) {
@@ -741,17 +824,13 @@ bool ns_sender_set_server_address(ns_sender* sender, const char* address) {
   if (!sender) {
     return false;
   }
-  if (!address) {
-    address = "";
-  }
-  const size_t length = strlen(address);
-  if (length >= NS_SERVER_ADDRESS_MAX) {
-    return false;
-  }
+  char normalized[NS_SERVER_ADDRESS_MAX];
+  normalize_host_text(address, normalized, sizeof(normalized));
+  const size_t length = strlen(normalized);
 
   pthread_mutex_lock(&sender->lock);
-  if (strcmp(sender->server_address, address) != 0) {
-    memcpy(sender->server_address, address, length + 1);
+  if (strcmp(sender->server_address, normalized) != 0) {
+    memcpy(sender->server_address, normalized, length + 1);
     atomic_fetch_add_explicit(
       &sender->config_generation, 1, memory_order_release);
     pthread_cond_broadcast(&sender->wake);

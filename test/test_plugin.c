@@ -21,7 +21,7 @@
 #define SINK_KEY PLUGIN_URI "#sinkName"
 #define SERVER_KEY PLUGIN_URI "#serverAddress"
 #define DEFAULT_SINK "tunnel.remote_output"
-#define DEFAULT_SERVER "tcp:hisense:4713"
+#define DEFAULT_SERVER "hisense"
 
 enum {
   PORT_AUDIO_IN_L = 0,
@@ -132,6 +132,9 @@ typedef struct {
   float auto_reconnect;
   float connection_status;
   float dropout_count;
+
+  _Alignas(8) uint8_t config_in_data[4096];
+  _Alignas(8) uint8_t config_out_data[4096];
 } Rig;
 
 static const LV2_Descriptor* plugin_descriptor(void) {
@@ -181,6 +184,20 @@ static void rig_init(Rig*            rig,
     rig->handle, PORT_CONNECTION_STATUS, &rig->connection_status);
   rig->descriptor->connect_port(
     rig->handle, PORT_DROPOUT_COUNT, &rig->dropout_count);
+  const LV2_URID atom_sequence =
+    fake_map_uri(&features->map, LV2_ATOM__Sequence);
+  LV2_Atom_Sequence* config_in = (LV2_Atom_Sequence*)rig->config_in_data;
+  config_in->atom.type = atom_sequence;
+  config_in->atom.size = sizeof(LV2_Atom_Sequence_Body);
+  config_in->body.unit = 0;
+  config_in->body.pad = 0;
+  LV2_Atom_Sequence* config_out = (LV2_Atom_Sequence*)rig->config_out_data;
+  config_out->atom.type = atom_sequence;
+  config_out->atom.size = sizeof(rig->config_out_data);
+  rig->descriptor->connect_port(
+    rig->handle, 10, rig->config_in_data);
+  rig->descriptor->connect_port(
+    rig->handle, 11, rig->config_out_data);
 }
 
 static void rig_cleanup(Rig* rig) {
@@ -521,10 +538,10 @@ static void test_state_save_restore(void) {
   CHECK(round_trip.size == default_store.size);
   CHECK(memcmp(round_trip.data, default_store.data, round_trip.size) == 0);
 
-  /* Custom sink and server address. */
+  /* Custom sink and server host. */
   StateStore custom;
   build_state(&features, &custom, "custom.remote_sink",
-              "tcp:10.0.0.25:4713");
+              "10.0.0.25");
   CHECK(state->restore(
           rig.handle, fake_retrieve, &custom, 0, features.features) ==
         LV2_STATE_SUCCESS);
@@ -535,9 +552,9 @@ static void test_state_save_restore(void) {
   extract_state_string(&features, &store, SINK_KEY, sink, sizeof(sink));
   extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
   CHECK(strcmp(sink, "custom.remote_sink") == 0);
-  CHECK(strcmp(server, "tcp:10.0.0.25:4713") == 0);
+  CHECK(strcmp(server, "10.0.0.25") == 0);
 
-  /* An empty server address selects the local default server. */
+  /* An empty server host selects the grey default host (hisense). */
   StateStore local;
   build_state(&features, &local, "custom.remote_sink", "");
   CHECK(state->restore(
@@ -548,7 +565,7 @@ static void test_state_save_restore(void) {
           rig.handle, fake_store, &store, 0, features.features) ==
         LV2_STATE_SUCCESS);
   extract_state_string(&features, &store, SERVER_KEY, server, sizeof(server));
-  CHECK(strcmp(server, "") == 0);
+  CHECK(strcmp(server, DEFAULT_SERVER) == 0);
 
   /* Older state without a server key defaults back to the configured server. */
   StateStore legacy;
@@ -617,6 +634,97 @@ static void test_state_save_restore(void) {
   features_clear(&features);
 }
 
+static void test_config_atom_io(void) {
+  TestFeatures features;
+  features_init(&features, 48000.0f);
+
+  Rig rig;
+  rig_init(&rig, &features, 48000.0f, 200.0f, 0.0f, 0.0f, 1.0f);
+
+  const LV2_URID atom_Sequence =
+    fake_map_uri(&features.map, LV2_ATOM__Sequence);
+  const LV2_URID atom_Object =
+    fake_map_uri(&features.map, LV2_ATOM__Object);
+  const LV2_URID atom_String =
+    fake_map_uri(&features.map, LV2_ATOM__String);
+  const LV2_URID config_type =
+    fake_map_uri(&features.map, "urn:whatamesss:lv2:network-send#config");
+  const LV2_URID host_key =
+    fake_map_uri(&features.map, "urn:whatamesss:lv2:network-send#host");
+  const LV2_URID sink_key =
+    fake_map_uri(&features.map, "urn:whatamesss:lv2:network-send#sink");
+
+  LV2_Atom_Forge forge;
+  lv2_atom_forge_init(&forge, &features.map_iface);
+  lv2_atom_forge_set_buffer(&forge, rig.config_in_data,
+                            sizeof(rig.config_in_data));
+  LV2_Atom_Forge_Frame seq_frame;
+  CHECK(lv2_atom_forge_sequence_head(&forge, &seq_frame, 0));
+  lv2_atom_forge_frame_time(&forge, 0);
+  LV2_Atom_Forge_Frame obj_frame;
+  CHECK(lv2_atom_forge_object(&forge, &obj_frame, 0, config_type));
+  CHECK(lv2_atom_forge_key(&forge, host_key));
+  CHECK(lv2_atom_forge_string(&forge, "192.0.2.10", 10));
+  CHECK(lv2_atom_forge_key(&forge, sink_key));
+  CHECK(lv2_atom_forge_string(&forge, "remote.test_sink", 16));
+  lv2_atom_forge_pop(&forge, &obj_frame);
+
+  LV2_Atom_Sequence* config_out =
+    (LV2_Atom_Sequence*)rig.config_out_data;
+  config_out->atom.type = atom_Sequence;
+  config_out->atom.size = sizeof(rig.config_out_data);
+
+  rig_fill_input(&rig, 8);
+  rig_run(&rig, 8);
+
+  bool found = false;
+  char host[256] = "";
+  char sink[256] = "";
+  const LV2_Atom_Sequence* output =
+    (const LV2_Atom_Sequence*)rig.config_out_data;
+  CHECK(output->atom.type == atom_Sequence);
+  if (output->atom.type == atom_Sequence) {
+    LV2_ATOM_SEQUENCE_FOREACH(output, ev) {
+      const LV2_Atom* atom = &ev->body;
+      if (atom->type != atom_Object ||
+          atom->size < sizeof(LV2_Atom_Object_Body)) {
+        continue;
+      }
+      const LV2_Atom_Object* obj = (const LV2_Atom_Object*)atom;
+      if (obj->body.otype != config_type) {
+        continue;
+      }
+      const LV2_Atom* value = NULL;
+      lv2_atom_object_get(obj, host_key, &value, 0);
+      if (value && value->type == atom_String) {
+        const char* s = (const char*)LV2_ATOM_BODY_CONST(value);
+        const size_t n = strnlen(s, value->size);
+        if (n < sizeof(host)) {
+          memcpy(host, s, n);
+          host[n] = '\0';
+        }
+      }
+      value = NULL;
+      lv2_atom_object_get(obj, sink_key, &value, 0);
+      if (value && value->type == atom_String) {
+        const char* s = (const char*)LV2_ATOM_BODY_CONST(value);
+        const size_t n = strnlen(s, value->size);
+        if (n < sizeof(sink)) {
+          memcpy(sink, s, n);
+          sink[n] = '\0';
+        }
+      }
+      found = true;
+    }
+  }
+  CHECK(found);
+  CHECK(strcmp(host, "192.0.2.10") == 0);
+  CHECK(strcmp(sink, "remote.test_sink") == 0);
+
+  rig_cleanup(&rig);
+  features_clear(&features);
+}
+
 int main(void) {
   /* Keep libpulse away from any real user audio server. */
   setenv("PULSE_SERVER", "unix:/nonexistent/network-send-test.sock", 1);
@@ -625,6 +733,7 @@ int main(void) {
   test_sample_rate_sources();
   test_activate_deactivate_lifecycle();
   test_state_save_restore();
+  test_config_atom_io();
 
   if (failures != 0) {
     fprintf(stderr, "%d check(s) failed\n", failures);

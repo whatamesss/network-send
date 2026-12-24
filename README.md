@@ -4,7 +4,7 @@
 a remote output while leaving the local signal untouched. It is intended for
 the master bus of a host such as Ardour: local playback continues normally,
 and the same audio is streamed directly to a configured PulseAudio server
-(by default `tcp:hisense:4713`) as native-endian float32 stereo at the
+(default host `hisense`, TCP port 4713) as native-endian float32 stereo at the
 project's sample rate. This bypasses the host PipeWire/PulseAudio graph, so a
 48 kHz host sound device does not force a 96 kHz session through resampling.
 
@@ -69,14 +69,22 @@ The dropout counter is reset on each activation.
 
 ## PulseAudio server and sink name
 
-The sender connects directly to the PulseAudio server address selected by
-plugin state. The address is stored under
+The sender connects directly to the PulseAudio server host selected in the
+plugin UI. The host is stored under
 `urn:whatamesss:lv2:network-send#serverAddress` in the same saved atom object
 as the sink name (`urn:whatamesss:lv2:network-send#sinkName`), both keyed by
-`urn:whatamesss:lv2:network-send`. The default server is
-`tcp:hisense:4713`; set the state property to another address such as
-`tcp:10.0.0.25:4713`, or to an empty string to use libpulse's default local
-server instead. Changing the address reconnects the stream.
+`urn:whatamesss:lv2:network-send`.
+
+- The default host is `hisense` and TCP port 4713 is used when no port is
+  given. `hisense` appears as grey placeholder text when the host field uses
+  the default.
+- Any host name or IP address is accepted. A plain hostname/IPv4 address uses
+  TCP port 4713; `host:port`, bracketed IPv6, and full libpulse addresses such
+  as `tcp:host:port` or `unix:/path` are also accepted.
+- Press Enter in the UI to apply changes; the sender reconnects.
+- The UI displays connection status and a warning when the host cannot be
+  reached or an established connection drops and is being retried. The sender
+  also logs a warning through the LV2 log feature on failed attempts.
 
 The stream also targets a named sink; the default is `tunnel.remote_output`.
 When connected directly to PulseMPD the remote server ignores the sink name
@@ -88,9 +96,8 @@ plugin, for example with `module-tunnel-sink`:
 pactl load-module module-tunnel-sink server=tcp:<host>:<port> sink_name=tunnel.remote_output
 ```
 
-When a host restores an empty state, both the sink name and server address
-reset to their defaults. The plugin has no dedicated UI or configuration
-control ports.
+When a host restores an empty state, both the sink name and server host reset
+to their defaults.
 
 PulseMPD currently accepts only one client at a time. Before using the direct
 plugin connection, unload the host `module-tunnel-sink` (for example with
@@ -99,10 +106,10 @@ PulseMPD client.
 
 ## Building and installing
 
-Requirements: a C11 compiler, Meson, pkg-config, and system `libpulse`
-development files. The LV2 and PulseAudio headers needed at build time are
-vendored under `vendor/` for environments without system headers; linking
-still uses the system `libpulse`, pthreads and libm.
+Requirements: a C11 compiler, Meson, pkg-config, and system `libpulse` and
+`libX11` development files. The LV2, PulseAudio, and X11 headers needed at
+build time are vendored under `vendor/` for environments without system
+headers; linking still uses the system `libpulse`, `libX11`, pthreads and libm.
 
 ```sh
 meson setup build
@@ -126,15 +133,17 @@ automatically:
 ./install-user.sh
 ```
 
-The script builds the plugin first if `build/network-send.so` is missing, then
-copies the shared library and both TTL files into
+The script builds the plugin first if either shared library is missing, then
+copies the shared libraries and TTL files into
 `$HOME/.lv2/network-send.lv2/`. The equivalent manual commands are:
 
 ```sh
 mkdir -p "$HOME/.lv2/network-send.lv2"
 cp network-send.lv2/manifest.ttl \
    network-send.lv2/network-send.ttl \
+   network-send.lv2/network-send-ui.ttl \
    build/network-send.so \
+   build/network-send-ui.so \
    "$HOME/.lv2/network-send.lv2/"
 ls -l "$HOME/.lv2/network-send.lv2"
 ```
@@ -156,8 +165,8 @@ A custom compiler can be selected in the usual Meson way, e.g.
 
 1. For direct PulseMPD output, unload any host tunnel client so PulseMPD's
    single-client slot is free. For local tunnel output, create the target sink
-   (default `tunnel.remote_output`) and set the plugin state `#serverAddress`
-   to an empty string.
+   (default `tunnel.remote_output`) and enter its PulseAudio host/address in
+   the plugin UI.
 2. Install the bundle into a directory Ardour scans (for example
    `$HOME/.lv2` or the system LV2 directory) and restart Ardour.
 3. Insert **Network Send** as a stereo effect on the master bus.
@@ -182,7 +191,8 @@ Common causes:
 
 - Verify the installed bundle on the same machine and account that runs
   Ardour: `ls -l "$HOME/.lv2/network-send.lv2"` must show `manifest.ttl`,
-  `network-send.ttl` and `network-send.so`. Without `network-send.ttl` the
+  `network-send.ttl`, `network-send-ui.ttl`, `network-send.so` and
+  `network-send-ui.so`. Without `network-send.ttl` the
   plugin has no name or ports and Ardour rejects it as invalid; without the
   `.so` it is listed but cannot be loaded. Re-run `./install-user.sh` if any
   file is missing. The files must be inside the `network-send.lv2/`
@@ -216,7 +226,7 @@ Common causes:
 
 - The sender talks to an already running PulseAudio server at the configured
   address (`PA_CONTEXT_NOAUTOSPAWN`); it will not start a plain PulseAudio
-  daemon. Leave the server address empty to use the default local server.
+  daemon. Enter a hostname/IP or full libpulse address in the UI.
 - The audio callback assumes 64-bit atomic operations are lock-free (true on
   the usual 64-bit x86/ARM targets) to honor the hard real-time claim.
 - The ring buffers the configured maximum duration in memory at instantiate
@@ -225,4 +235,5 @@ Common causes:
   sample rate, matching LV2 audio buffers. PulseMPD accepts it directly and
   converts to the USB DAC format; a regular PulseAudio sink may resample or
   convert it if its format differs.
-- The plugin has no graphical UI; hosts expose the control ports generically.
+- The bundled custom UI is an X11 UI (embedded by Ardour through suil). A host
+  without X11 UI support still exposes the numeric control ports generically.

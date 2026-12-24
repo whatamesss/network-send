@@ -1,5 +1,6 @@
 /* Copyright 2026 network-send contributors. SPDX-License-Identifier: MIT */
 
+#include "config_atom.h"
 #include "ring.h"
 #include "sender.h"
 
@@ -47,6 +48,8 @@ enum {
   PORT_AUTO_RECONNECT,
   PORT_CONNECTION_STATUS,
   PORT_DROPOUT_COUNT,
+  PORT_CONFIG_IN,
+  PORT_CONFIG_OUT,
   PORT_COUNT
 };
 
@@ -67,6 +70,23 @@ typedef struct {
   const float* auto_reconnect;
   float*       connection_status;
   float*       dropout_count;
+
+  const LV2_Atom_Sequence* config_in;
+  LV2_Atom_Sequence*       config_out;
+  LV2_URID_Map*            map;
+  LV2_Atom_Forge           forge;
+  bool                     atom_ready;
+  bool                     config_dirty;
+  int                      last_status_sent;
+  uint32_t                 atom_Sequence;
+  uint32_t                 atom_Object;
+  uint32_t                 atom_String;
+  uint32_t                 atom_Int;
+  uint32_t                 config_type;
+  uint32_t                 config_host;
+  uint32_t                 config_sink;
+  uint32_t                 config_status;
+  uint32_t                 config_request;
 } ns_plugin;
 
 static const LV2_Feature* find_feature(const LV2_Feature* const* features,
@@ -166,6 +186,31 @@ static LV2_Handle instantiate(const LV2_Descriptor*     descriptor,
   }
 
   self->sample_rate = sample_rate_from_options(features, rate);
+  self->last_status_sent = -1;
+
+  const LV2_Feature* map_feature = find_feature(features, LV2_URID__map);
+  if (map_feature && map_feature->data) {
+    self->map = (LV2_URID_Map*)map_feature->data;
+    self->atom_Sequence = self->map->map(self->map->handle, LV2_ATOM__Sequence);
+    self->atom_Object = self->map->map(self->map->handle, LV2_ATOM__Object);
+    self->atom_String = self->map->map(self->map->handle, LV2_ATOM__String);
+    self->atom_Int = self->map->map(self->map->handle, LV2_ATOM__Int);
+    self->config_type = self->map->map(self->map->handle, NS_CONFIG_URI);
+    self->config_host = self->map->map(self->map->handle, NS_CONFIG_HOST_URI);
+    self->config_sink = self->map->map(self->map->handle, NS_CONFIG_SINK_URI);
+    self->config_status =
+      self->map->map(self->map->handle, NS_CONFIG_STATUS_URI);
+    self->config_request =
+      self->map->map(self->map->handle, NS_CONFIG_REQUEST_URI);
+    self->atom_ready =
+      self->atom_Sequence && self->atom_Object && self->atom_String &&
+      self->atom_Int && self->config_type && self->config_host &&
+      self->config_sink && self->config_status && self->config_request;
+    if (self->atom_ready) {
+      lv2_atom_forge_init(&self->forge, self->map);
+      self->config_dirty = true;
+    }
+  }
 
   const double max_frames_real =
     self->sample_rate * (double)NS_MAX_BUFFER_MS / 1000.0;
@@ -234,9 +279,128 @@ static void connect_port(LV2_Handle instance,
   case PORT_DROPOUT_COUNT:
     self->dropout_count = data;
     break;
+  case PORT_CONFIG_IN:
+    self->config_in = (const LV2_Atom_Sequence*)data;
+    break;
+  case PORT_CONFIG_OUT:
+    self->config_out = (LV2_Atom_Sequence*)data;
+    break;
   default:
     break;
   }
+}
+
+static bool atom_string_value(const LV2_Atom* atom,
+                              uint32_t        string_type,
+                              bool            allow_empty,
+                              char*           out,
+                              size_t          out_size) {
+  if (!atom || atom->type != string_type || atom->size == 0) {
+    return false;
+  }
+  const char* const string = (const char*)LV2_ATOM_BODY_CONST(atom);
+  if (string[atom->size - 1] != '\0') {
+    return false;
+  }
+  const size_t length = strnlen(string, atom->size);
+  if (length >= out_size || (length == 0 && !allow_empty)) {
+    return false;
+  }
+  memcpy(out, string, length);
+  out[length] = '\0';
+  return true;
+}
+
+static void process_config_event(ns_plugin* self, const LV2_Atom* atom) {
+  if (!self->atom_ready || !atom || atom->type != self->atom_Object ||
+      atom->size < sizeof(LV2_Atom_Object_Body)) {
+    return;
+  }
+  const LV2_Atom_Object* object = (const LV2_Atom_Object*)atom;
+  if (object->body.otype != self->config_type) {
+    return;
+  }
+
+  const LV2_Atom* host = NULL;
+  const LV2_Atom* sink = NULL;
+  lv2_atom_object_get(object,
+                      self->config_host, &host,
+                      self->config_sink, &sink,
+                      0);
+  char host_value[NS_SERVER_ADDRESS_MAX];
+  if (atom_string_value(host,
+                        self->atom_String,
+                        true,
+                        host_value,
+                        sizeof(host_value))) {
+    (void)ns_sender_set_server_address(self->sender, host_value);
+  }
+  char sink_value[NS_SINK_NAME_MAX];
+  if (atom_string_value(sink,
+                        self->atom_String,
+                        false,
+                        sink_value,
+                        sizeof(sink_value))) {
+    (void)ns_sender_set_sink_name(self->sender, sink_value);
+  }
+  self->config_dirty = true;
+}
+
+static void process_config_in(ns_plugin* self) {
+  if (!self->atom_ready || !self->config_in ||
+      self->config_in->atom.type != self->atom_Sequence) {
+    return;
+  }
+  const LV2_Atom_Sequence* sequence = self->config_in;
+  LV2_ATOM_SEQUENCE_FOREACH(sequence, event) {
+    process_config_event(self, &event->body);
+  }
+}
+
+static void send_config_out(ns_plugin* self) {
+  if (!self->atom_ready || !self->config_out) {
+    return;
+  }
+  const uint32_t capacity = self->config_out->atom.size;
+  if (capacity < sizeof(LV2_Atom_Sequence) + 64) {
+    return;
+  }
+
+  lv2_atom_forge_set_buffer(
+    &self->forge, (uint8_t*)self->config_out, capacity);
+  LV2_Atom_Forge_Frame sequence_frame;
+  if (!lv2_atom_forge_sequence_head(&self->forge, &sequence_frame, 0)) {
+    return;
+  }
+
+  if (!self->config_dirty) {
+    return;
+  }
+  const int status = (int)ns_sender_status(self->sender);
+
+  char host[NS_SERVER_ADDRESS_MAX];
+  char sink[NS_SINK_NAME_MAX];
+  (void)ns_sender_get_server_address(self->sender, host, sizeof(host));
+  (void)ns_sender_get_sink_name(self->sender, sink, sizeof(sink));
+
+  lv2_atom_forge_frame_time(&self->forge, 0);
+  LV2_Atom_Forge_Frame object_frame;
+  LV2_Atom_Forge_Ref ref = lv2_atom_forge_object(
+    &self->forge, &object_frame, 0, self->config_type);
+  if (!ref) {
+    return;
+  }
+  lv2_atom_forge_key(&self->forge, self->config_host);
+  lv2_atom_forge_string(
+    &self->forge, host, (uint32_t)strlen(host));
+  lv2_atom_forge_key(&self->forge, self->config_sink);
+  lv2_atom_forge_string(
+    &self->forge, sink, (uint32_t)strlen(sink));
+  lv2_atom_forge_key(&self->forge, self->config_status);
+  lv2_atom_forge_int(&self->forge, status);
+  lv2_atom_forge_pop(&self->forge, &object_frame);
+
+  self->config_dirty = false;
 }
 
 static void activate(LV2_Handle instance) {
@@ -267,6 +431,8 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
   if (!self || sample_count == 0) {
     return;
   }
+
+  process_config_in(self);
 
   const float buffer_ms = clamp_float(
     finite_or(self->buffer_ms ? *self->buffer_ms : NS_DEFAULT_BUFFER_MS,
@@ -320,6 +486,7 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
   if (self->dropout_count) {
     *self->dropout_count = (float)ns_ring_overruns(self->ring);
   }
+  send_config_out(self);
 }
 
 static void deactivate(LV2_Handle instance) {
@@ -458,7 +625,8 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
   if (!value) {
     (void)ns_sender_set_sink_name(self->sender, NS_DEFAULT_SINK_NAME);
     (void)ns_sender_set_server_address(
-      self->sender, NS_DEFAULT_SERVER_ADDRESS);
+      self->sender, NS_DEFAULT_SERVER_HOST);
+    self->config_dirty = true;
     return LV2_STATE_SUCCESS;
   }
   if (type != object_type || size < sizeof(LV2_Atom)) {
@@ -500,8 +668,8 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
     }
   } else {
     memcpy(server_address,
-           NS_DEFAULT_SERVER_ADDRESS,
-           strlen(NS_DEFAULT_SERVER_ADDRESS) + 1);
+           NS_DEFAULT_SERVER_HOST,
+           strlen(NS_DEFAULT_SERVER_HOST) + 1);
   }
 
   if (!ns_sender_set_sink_name(self->sender, sink_name)) {
@@ -510,6 +678,7 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
   if (!ns_sender_set_server_address(self->sender, server_address)) {
     return LV2_STATE_ERR_UNKNOWN;
   }
+  self->config_dirty = true;
   return LV2_STATE_SUCCESS;
 }
 

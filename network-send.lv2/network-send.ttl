@@ -1,3 +1,4 @@
+@prefix atom:  <http://lv2plug.in/ns/ext/atom#> .
 @prefix doap:  <http://usefulinc.com/ns/doap#> .
 @prefix log:   <http://lv2plug.in/ns/ext/log#> .
 @prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
@@ -6,6 +7,7 @@
 @prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix state: <http://lv2plug.in/ns/ext/state#> .
+@prefix ui:    <http://lv2plug.in/ns/extensions/ui#> .
 @prefix units: <http://lv2plug.in/ns/extensions/units#> .
 @prefix urid:  <http://lv2plug.in/ns/ext/urid#> .
 
@@ -13,9 +15,10 @@
     a lv2:Plugin ;
     doap:name "Network Send" ;
     doap:license <https://opensource.org/licenses/MIT> ;
-    doap:shortdesc "Sends a stereo copy of the signal to a network tunnel sink"@en ;
+    doap:shortdesc "Sends a stereo copy of the signal to a configured PulseAudio server"@en ;
     doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream at the project sample rate on a configured PulseAudio server (default "tcp:hisense:4713"), optionally targeting a named sink (default "tunnel.remote_output")."""@en ;
     lv2:extensionData state:interface ;
+    ui:ui <urn:whatamesss:lv2:network-send#ui> ;
     lv2:requiredFeature urid:map ;
     lv2:optionalFeature log:log ,
                          lv2:hardRTCapable ,
@@ -118,4 +121,18 @@
         lv2:maximum 1000000000.0 ;
         lv2:portProperty lv2:integer ;
         rdfs:comment "Number of ring-buffer overflow events since activation. One event is counted for each audio callback from which at least one frame could not be queued because the ring was full."@en ;
+    ], [
+        a lv2:InputPort, atom:AtomPort ;
+        lv2:index 10 ;
+        lv2:symbol "config_in" ;
+        lv2:name "Host configuration input" ;
+        atom:bufferType atom:Sequence ;
+        atom:supports <urn:whatamesss:lv2:network-send#config> ;
+    ], [
+        a lv2:OutputPort, atom:AtomPort ;
+        lv2:index 11 ;
+        lv2:symbol "config_out" ;
+        lv2:name "Host configuration output" ;
+        atom:bufferType atom:Sequence ;
+        atom:supports <urn:whatamesss:lv2:network-send#config> ;
     ] .
