@@ -88,15 +88,18 @@ as the sink name (`urn:whatamesss:lv2:network-send#sinkName`), both keyed by
   reached or an established connection drops and is being retried. The sender
   also logs a warning through the LV2 log feature on failed attempts.
 
-The stream also targets a named sink; the default is `tunnel.remote_output`.
-When connected directly to PulseMPD the remote server ignores the sink name
-and plays the stream through its default output at the project sample rate.
-For a local PulseAudio/PipeWire server, create the sink before enabling the
-plugin, for example with `module-tunnel-sink`:
+The stream also targets a named sink. The default is empty, which selects the
+configured server's default sink (`AndroidSink` on PulseMPD). Leave it empty
+when connecting directly to PulseMPD; its remote server ignores the sink name
+and plays through its default output at the project sample rate.
+For a local PulseAudio/PipeWire tunnel, create a sink and enter its name in
+the UI, for example with `module-tunnel-sink`:
 
 ```
-pactl load-module module-tunnel-sink server=tcp:<host>:<port> sink_name=tunnel.remote_output
+pactl load-module module-tunnel-sink server=tcp:<host>:<port> sink_name=pulsempd_tunnel
 ```
+
+Set the UI sink name to `pulsempd_tunnel` (or the name you created above).
 
 When a host restores an empty state, both the sink name and server host reset
 to their defaults.

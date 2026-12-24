@@ -338,7 +338,7 @@ static void process_config_event(ns_plugin* self, const LV2_Atom* atom) {
   char sink_value[NS_SINK_NAME_MAX];
   if (atom_string_value(sink,
                         self->atom_String,
-                        false,
+                        true,
                         sink_value,
                         sizeof(sink_value))) {
     (void)ns_sender_set_sink_name(self->sender, sink_value);
@@ -652,7 +652,7 @@ static LV2_State_Status state_restore(LV2_Handle                  instance,
 
   if (sink_atom) {
     status = state_string_value(
-      sink_atom, string_type, false, sink_name, sizeof(sink_name));
+      sink_atom, string_type, true, sink_name, sizeof(sink_name));
     if (status != LV2_STATE_SUCCESS) {
       return status;
     }

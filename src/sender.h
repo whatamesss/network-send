@@ -12,7 +12,7 @@
 
 #define NS_SINK_NAME_MAX 256
 #define NS_SERVER_ADDRESS_MAX 512
-#define NS_DEFAULT_SINK_NAME "tunnel.remote_output"
+#define NS_DEFAULT_SINK_NAME ""
 #define NS_DEFAULT_SERVER_HOST "hisense"
 #define NS_DEFAULT_SERVER_PORT 4713
 #define NS_DEFAULT_SERVER_ADDRESS "tcp:hisense:4713"
@@ -41,8 +41,8 @@ bool ns_sender_start(ns_sender* sender);
 void ns_sender_stop(ns_sender* sender);
 
 /* Thread-safe sink configuration.  Changing the name while connected makes
- * the sender reconnect to the new sink.  Returns false for an empty or
- * over-long name. */
+ * the sender reconnect to the new sink.  An empty name selects the server's
+ * default sink.  Returns false for an over-long name. */
 bool   ns_sender_set_sink_name(ns_sender* sender, const char* name);
 size_t ns_sender_get_sink_name(const ns_sender* sender,
                                char*             out,

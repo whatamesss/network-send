@@ -20,7 +20,7 @@
 #define PLUGIN_URI "urn:whatamesss:lv2:network-send"
 #define SINK_KEY PLUGIN_URI "#sinkName"
 #define SERVER_KEY PLUGIN_URI "#serverAddress"
-#define DEFAULT_SINK "tunnel.remote_output"
+#define DEFAULT_SINK ""
 #define DEFAULT_SERVER "hisense"
 
 enum {

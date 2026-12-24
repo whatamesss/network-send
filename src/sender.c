@@ -434,10 +434,11 @@ static bool connection_open(ns_sender*        sender,
   attributes.minreq  = (uint32_t)-1;
   attributes.fragsize = (uint32_t)-1;
 
-  /* Passing sink_name as the device is what directs this stream to the
-   * configured tunnel sink rather than to the default sink. */
+  /* An empty sink name connects to the configured server's default sink. */
+  const char* const target_sink =
+    sink_name && sink_name[0] != '\0' ? sink_name : NULL;
   if (pa_stream_connect_playback(connection->stream,
-                                 sink_name,
+                                 target_sink,
                                  &attributes,
                                  PA_STREAM_ADJUST_LATENCY,
                                  NULL,
@@ -684,7 +685,7 @@ ns_sender* ns_sender_new(ns_ring*                 ring,
   if (!ring || !isfinite(sample_rate) || sample_rate <= 0.0) {
     return NULL;
   }
-  if (!default_sink_name || default_sink_name[0] == '\0' ||
+  if (!default_sink_name ||
       strlen(default_sink_name) >= NS_SINK_NAME_MAX) {
     default_sink_name = NS_DEFAULT_SINK_NAME;
   }
@@ -790,14 +791,20 @@ void ns_sender_stop(ns_sender* sender) {
 }
 
 bool ns_sender_set_sink_name(ns_sender* sender, const char* name) {
-  if (!sender || !name || name[0] == '\0' ||
-      strlen(name) >= NS_SINK_NAME_MAX) {
+  if (!sender) {
+    return false;
+  }
+  if (!name) {
+    name = "";
+  }
+  const size_t length = strlen(name);
+  if (length >= NS_SINK_NAME_MAX) {
     return false;
   }
 
   pthread_mutex_lock(&sender->lock);
   if (strcmp(sender->sink_name, name) != 0) {
-    memcpy(sender->sink_name, name, strlen(name) + 1);
+    memcpy(sender->sink_name, name, length + 1);
     atomic_fetch_add_explicit(
       &sender->config_generation, 1, memory_order_release);
     pthread_cond_broadcast(&sender->wake);

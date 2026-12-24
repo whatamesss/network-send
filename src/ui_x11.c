@@ -151,8 +151,7 @@ static void send_config(NsUi* ui, bool request_only) {
     lv2_atom_forge_string(
       &ui->forge, ui->host, (uint32_t)strlen(ui->host));
     lv2_atom_forge_key(&ui->forge, ui->config_sink);
-    const char* const sink =
-      ui->sink[0] ? ui->sink : NS_DEFAULT_SINK_NAME;
+    const char* const sink = ui->sink;
     lv2_atom_forge_string(&ui->forge, sink, (uint32_t)strlen(sink));
   }
   lv2_atom_forge_pop(&ui->forge, &frame);
@@ -273,7 +272,7 @@ static void redraw(NsUi* ui) {
 
   draw_text(ui, 12, 66, "Sink name:", COLOR_TEXT);
   draw_field(ui, 142, 48, 406, 26,
-             ui->sink, NS_DEFAULT_SINK_NAME, ui->focused == 1);
+             ui->sink, "server default", ui->focused == 1);
 
   char value[64];
   draw_text(ui, 12, 104, "Output gain (dB)", COLOR_TEXT);
