@@ -132,7 +132,8 @@ meson install -C build-user
    and `dropout_count`.
 
 Use Network Send on one channel at a time, or enable/bypass individual
-channel instances in Ardour to send selected channels for remote multitracking.
+channel instances going to the master in Ardour to send selected channels for
+remote multitracking.
 Bypassing or disabling an instance closes its connection and shows Disconnected.
 PulseMPD allows one client at a time; servers that allow multiple clients can
 accept multiple instances, each with its own stereo stream.
