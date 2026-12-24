@@ -1,5 +1,6 @@
 @prefix atom:  <http://lv2plug.in/ns/ext/atom#> .
 @prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
 @prefix log:   <http://lv2plug.in/ns/ext/log#> .
 @prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
 @prefix opts:  <http://lv2plug.in/ns/ext/options#> .
@@ -15,6 +16,14 @@
     a lv2:Plugin ;
     doap:name "Network Send" ;
     doap:license <https://opensource.org/licenses/MIT> ;
+    doap:developer [
+        a foaf:Person ;
+        foaf:name "what-a-mess" ;
+    ] ;
+    doap:maintainer [
+        a foaf:Person ;
+        foaf:name "what-a-mess" ;
+    ] ;
     doap:shortdesc "Sends a stereo copy of the signal to a configured PulseAudio server"@en ;
     doap:description """Stereo pass-through audio effect for a master bus. The local output is an unmodified copy of the input, while a second copy is sent through a lock-free ring buffer to a background thread that opens a libpulse playback stream at the project sample rate on a configured PulseAudio server (default "tcp:hisense:4713"), optionally targeting a named sink (default "tunnel.remote_output")."""@en ;
     lv2:extensionData state:interface ;
