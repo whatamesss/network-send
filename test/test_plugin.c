@@ -9,6 +9,8 @@
 #include <lv2/state/state.h>
 #include <lv2/urid/urid.h>
 
+#include "sender.h"
+
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -296,6 +298,35 @@ static void test_mono_channel_fallback(void) {
 
   rig_cleanup(&rig);
   features_clear(&features);
+}
+
+static void check_server_address(const char* host,
+                                 const char* expected) {
+  char out[NS_SERVER_ADDRESS_MAX + 64];
+  ns_sender_format_server_address(host, out, sizeof(out));
+  if (strcmp(out, expected) != 0) {
+    fprintf(stderr,
+            "server address for \"%s\": got \"%s\", expected \"%s\"\n",
+            host ? host : "(null)", out, expected);
+  }
+  CHECK(strcmp(out, expected) == 0);
+}
+
+static void test_server_address_formatting(void) {
+  check_server_address(NULL, "tcp:hisense:4713");
+  check_server_address("", "tcp:hisense:4713");
+  check_server_address("  hisense  ", "tcp:hisense:4713");
+  check_server_address("192.0.2.10", "tcp:192.0.2.10:4713");
+  check_server_address("example.test:4714", "tcp:example.test:4714");
+  check_server_address("tcp:hisense:4713", "tcp:hisense:4713");
+  check_server_address("unix:/run/pulse/native", "unix:/run/pulse/native");
+
+  /* IPv6 literals must use libpulse's tcp6: protocol; tcp: is IPv4-only. */
+  check_server_address("[::1]", "tcp6:[::1]:4713");
+  check_server_address("[::1]:4714", "tcp6:[::1]:4714");
+  check_server_address("::1", "tcp6:[::1]:4713");
+  check_server_address("fe80::1", "tcp6:[fe80::1]:4713");
+  check_server_address("tcp6:[::1]:4714", "tcp6:[::1]:4714");
 }
 
 static void test_sample_rate_sources(void) {
@@ -766,6 +797,7 @@ int main(void) {
 
   test_passthrough_controls_and_dropouts();
   test_mono_channel_fallback();
+  test_server_address_formatting();
   test_sample_rate_sources();
   test_activate_deactivate_lifecycle();
   test_state_save_restore();

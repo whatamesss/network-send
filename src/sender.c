@@ -195,10 +195,16 @@ static bool has_server_scheme(const char* host) {
 
 /*
  * Convert the configured host into a libpulse server string.  Plain hostnames
- * and IPv4 addresses use TCP port 4713; an explicit host:port, bracketed IPv6
- * literal, or full tcp:/unix: address is preserved.
+ * and IPv4 addresses use TCP port 4713; IPv6 literals use tcp6: (libpulse's
+ * tcp: protocol is IPv4-only).  An explicit host:port, bracketed IPv6 literal,
+ * or full tcp:/tcp4:/tcp6:/unix: address is accepted.
  */
-static void format_pulse_server(const char* host, char* out, size_t out_size) {
+void ns_sender_format_server_address(const char* host,
+                                     char*       out,
+                                     size_t      out_size) {
+  if (!out || out_size == 0) {
+    return;
+  }
   char trimmed[NS_SERVER_ADDRESS_MAX];
   trim_host_text(host, trimmed, sizeof(trimmed));
   if (trimmed[0] == '\0') {
@@ -213,9 +219,9 @@ static void format_pulse_server(const char* host, char* out, size_t out_size) {
   if (trimmed[0] == '[') {
     const char* close = strchr(trimmed, ']');
     if (close && close[1] == ':') {
-      snprintf(out, out_size, "tcp:%s", trimmed);
+      snprintf(out, out_size, "tcp6:%s", trimmed);
     } else {
-      snprintf(out, out_size, "tcp:%s:%d", trimmed, NS_DEFAULT_SERVER_PORT);
+      snprintf(out, out_size, "tcp6:%s:%d", trimmed, NS_DEFAULT_SERVER_PORT);
     }
     return;
   }
@@ -231,7 +237,8 @@ static void format_pulse_server(const char* host, char* out, size_t out_size) {
   } else if (colons == 1) {
     snprintf(out, out_size, "tcp:%s", trimmed);
   } else {
-    snprintf(out, out_size, "tcp:[%s]:%d", trimmed, NS_DEFAULT_SERVER_PORT);
+    snprintf(out, out_size, "tcp6:[%s]:%d",
+             trimmed, NS_DEFAULT_SERVER_PORT);
   }
 }
 
@@ -393,7 +400,8 @@ static bool connection_open(ns_sender*        sender,
   /* Talk to the configured PulseAudio server; plain hostnames/IPs use TCP
    * port 4713.  Never autospawn a plain PulseAudio daemon. */
   char pulse_server[NS_SERVER_ADDRESS_MAX + 64];
-  format_pulse_server(server_address, pulse_server, sizeof(pulse_server));
+  ns_sender_format_server_address(
+    server_address, pulse_server, sizeof(pulse_server));
   if (pa_context_connect(connection->context,
                          pulse_server,
                          PA_CONTEXT_NOAUTOSPAWN,

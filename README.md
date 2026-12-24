@@ -71,8 +71,10 @@ The UI fields configure the server host and sink name. Press **Enter** to
 apply changes; the sender reconnects.
 
 - Default host: `hisense` on TCP port `4713` (shown as a grey placeholder).
-- Accepted values: hostname, IPv4 address, `host:port`, bracketed IPv6, or a
-  full libpulse address such as `tcp:host:port` or `unix:/path`.
+- Accepted values: hostname, IPv4 address, `host:port`, IPv6 literal (for
+  example `[::1]:4714`, `[::1]`, or `::1`; these are connected with `tcp6:`
+  because libpulse's `tcp:` is IPv4-only), or a full libpulse address such as
+  `tcp:host:port`, `tcp6:[::1]:4714`, or `unix:/path`.
 - Default sink is empty, selecting the server's default sink (`AndroidSink` on
   PulseMPD). Leave it empty when connecting directly to PulseMPD.
 - For a local PulseAudio/PipeWire tunnel, create a sink first, e.g.:
