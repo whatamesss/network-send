@@ -28,7 +28,9 @@ to a playback stream opened with `pa_stream_connect_playback()` and an
 explicit sink name.
 
 Output gain and mute affect **only the network copy**; the pass-through output
-is always identical to the input.
+is always identical to the input. The bundled X11 UI exposes the host and sink
+fields together with gain and ring-buffer sliders, mute and auto-reconnect
+toggles, connection status/warnings, and the dropout counter.
 
 ## Controls
 

@@ -21,8 +21,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define UI_WIDTH 500
-#define UI_HEIGHT 156
+#define UI_WIDTH 560
+#define UI_HEIGHT 240
 
 #define COLOR_BG 0x20242bUL
 #define COLOR_FIELD 0x12151aUL
@@ -33,6 +33,24 @@
 #define COLOR_OK 0x7bd88fUL
 #define COLOR_WARN 0xffb86cUL
 #define COLOR_BAD 0xff6b6bUL
+#define COLOR_TRACK 0x39404bUL
+#define COLOR_FILL 0x5f87c9UL
+#define COLOR_TOGGLE 0x3a6f4bUL
+
+enum {
+  UI_PORT_BUFFER_MS = 4,
+  UI_PORT_GAIN_DB = 5,
+  UI_PORT_MUTE = 6,
+  UI_PORT_AUTO_RECONNECT = 7,
+  UI_PORT_CONNECTION_STATUS = 8,
+  UI_PORT_DROPOUT_COUNT = 9,
+};
+
+enum {
+  DRAG_NONE = 0,
+  DRAG_GAIN = 1,
+  DRAG_BUFFER = 2,
+};
 
 typedef struct {
   LV2_URID_Map* map;
@@ -63,6 +81,13 @@ typedef struct {
   char sink[NS_SINK_NAME_MAX];
   int status;
   int focused;
+  int dragging;
+
+  float buffer_ms;
+  float gain_db;
+  bool mute;
+  bool auto_reconnect;
+  float dropout_count;
 } NsUi;
 
 static const LV2_Feature* find_feature(const LV2_Feature* const* features,
@@ -104,6 +129,10 @@ static bool is_default_host(const char* host) {
          strcmp(host, NS_DEFAULT_SERVER_ADDRESS) == 0;
 }
 
+static void send_control(NsUi* ui, uint32_t port, float value) {
+  ui->write(ui->controller, port, sizeof(float), 0, &value);
+}
+
 static void send_config(NsUi* ui, bool request_only) {
   uint8_t buffer[1024];
   lv2_atom_forge_set_buffer(&ui->forge, buffer, sizeof(buffer));
@@ -138,7 +167,11 @@ static void send_config(NsUi* ui, bool request_only) {
   }
 }
 
-static void draw_text(NsUi* ui, int x, int y, const char* text, unsigned long color) {
+static void draw_text(NsUi* ui,
+                      int x,
+                      int y,
+                      const char* text,
+                      unsigned long color) {
   XSetForeground(ui->display, ui->gc, color);
   XDrawString(ui->display, ui->window, ui->gc, x, y, text, (int)strlen(text));
 }
@@ -164,18 +197,100 @@ static void draw_field(NsUi* ui,
   }
 }
 
+static float clamp_float(float value, float minimum, float maximum) {
+  if (value < minimum) {
+    return minimum;
+  }
+  if (value > maximum) {
+    return maximum;
+  }
+  return value;
+}
+
+static float slider_value(float x,
+                          int track_x,
+                          int track_w,
+                          float minimum,
+                          float maximum) {
+  float fraction = (x - (float)track_x) / (float)track_w;
+  fraction = clamp_float(fraction, 0.0f, 1.0f);
+  return minimum + fraction * (maximum - minimum);
+}
+
+static void draw_slider(NsUi* ui,
+                        int track_x,
+                        int track_y,
+                        int track_w,
+                        float value,
+                        float minimum,
+                        float maximum) {
+  const int h = 6;
+  XSetForeground(ui->display, ui->gc, COLOR_TRACK);
+  XFillRectangle(ui->display, ui->window, ui->gc,
+                 (unsigned)track_x, (unsigned)track_y,
+                 (unsigned)track_w, (unsigned)h);
+  const float fraction =
+    clamp_float((value - minimum) / (maximum - minimum), 0.0f, 1.0f);
+  const int filled = (int)(fraction * (float)track_w + 0.5f);
+  if (filled > 0) {
+    XSetForeground(ui->display, ui->gc, COLOR_FILL);
+    XFillRectangle(ui->display, ui->window, ui->gc,
+                   (unsigned)track_x, (unsigned)track_y,
+                   (unsigned)filled, (unsigned)h);
+  }
+  const int thumb_x = track_x + (int)(fraction * (float)track_w + 0.5f);
+  XSetForeground(ui->display, ui->gc, COLOR_TEXT);
+  XFillRectangle(ui->display, ui->window, ui->gc,
+                 (unsigned)(thumb_x - 3), (unsigned)(track_y - 4), 7, 14);
+}
+
+static void draw_toggle(NsUi* ui,
+                        int x,
+                        int y,
+                        int w,
+                        int h,
+                        const char* label,
+                        bool enabled) {
+  XSetForeground(ui->display, ui->gc,
+                 enabled ? COLOR_TOGGLE : COLOR_FIELD);
+  XFillRectangle(ui->display, ui->window, ui->gc,
+                 (unsigned)x, (unsigned)y, (unsigned)w, (unsigned)h);
+  XSetForeground(ui->display, ui->gc, COLOR_BORDER);
+  XDrawRectangle(ui->display, ui->window, ui->gc,
+                 (unsigned)x, (unsigned)y, (unsigned)w, (unsigned)h);
+  draw_text(ui, x + 8, y + h - 7, label,
+            enabled ? COLOR_TEXT : COLOR_DIM);
+}
+
 static void redraw(NsUi* ui) {
   XSetForeground(ui->display, ui->gc, COLOR_BG);
   XFillRectangle(ui->display, ui->window, ui->gc,
                  0, 0, UI_WIDTH, UI_HEIGHT);
 
   draw_text(ui, 12, 28, "PulseAudio host:", COLOR_TEXT);
-  draw_field(ui, 142, 10, 346, 26,
+  draw_field(ui, 142, 10, 406, 26,
              ui->host, NS_DEFAULT_SERVER_HOST, ui->focused == 0);
 
-  draw_text(ui, 12, 68, "Sink name:", COLOR_TEXT);
-  draw_field(ui, 142, 50, 346, 26,
+  draw_text(ui, 12, 66, "Sink name:", COLOR_TEXT);
+  draw_field(ui, 142, 48, 406, 26,
              ui->sink, NS_DEFAULT_SINK_NAME, ui->focused == 1);
+
+  char value[64];
+  draw_text(ui, 12, 104, "Output gain (dB)", COLOR_TEXT);
+  draw_slider(ui, 150, 98, 330, ui->gain_db, -60.0f, 12.0f);
+  snprintf(value, sizeof(value), "%.1f", ui->gain_db);
+  draw_text(ui, 492, 104, value, COLOR_TEXT);
+
+  draw_text(ui, 12, 136, "Sender ring buffer (ms)", COLOR_TEXT);
+  draw_slider(ui, 150, 130, 330, ui->buffer_ms, 20.0f, 2000.0f);
+  snprintf(value, sizeof(value), "%.0f", ui->buffer_ms);
+  draw_text(ui, 492, 136, value, COLOR_TEXT);
+
+  draw_toggle(ui, 12, 150, 86, 24, "Mute", ui->mute);
+  draw_toggle(ui, 112, 150, 150, 24,
+              "Auto reconnect", ui->auto_reconnect);
+  snprintf(value, sizeof(value), "Dropouts: %.0f", ui->dropout_count);
+  draw_text(ui, 282, 167, value, COLOR_DIM);
 
   const char* const host =
     ui->host[0] ? ui->host : NS_DEFAULT_SERVER_HOST;
@@ -207,9 +322,9 @@ static void redraw(NsUi* ui) {
       snprintf(status, sizeof(status), "Reading configuration...");
       break;
   }
-  draw_text(ui, 12, 104, status, color);
-  draw_text(ui, 12, 124,
-            "Enter applies; Tab switches fields; Backspace deletes.", COLOR_DIM);
+  draw_text(ui, 12, 200, status, color);
+  draw_text(ui, 12, 224,
+            "Enter applies host/sink; drag sliders; click toggles.", COLOR_DIM);
   XFlush(ui->display);
 }
 
@@ -219,24 +334,24 @@ static void apply_config(NsUi* ui) {
   redraw(ui);
 }
 
-static void edit_field(NsUi* ui, const char* text) {
+static void edit_field(NsUi* ui, char character) {
   char* const destination = ui->focused == 0 ? ui->host : ui->sink;
   const size_t limit = ui->focused == 0
                          ? sizeof(ui->host)
                          : sizeof(ui->sink);
-  if (text[0] == '\b') {
+  if (character == '\b') {
     const size_t length = strlen(destination);
     if (length > 0) {
       destination[length - 1] = '\0';
     }
     return;
   }
-  if (text[0] < 32 || text[0] >= 127) {
+  if (character < 32 || character >= 127) {
     return;
   }
   const size_t length = strlen(destination);
   if (length + 1 < limit) {
-    destination[length] = text[0];
+    destination[length] = character;
     destination[length + 1] = '\0';
   }
 }
@@ -245,7 +360,6 @@ static void handle_key(NsUi* ui, XKeyEvent* event) {
   char buffer[32];
   KeySym symbol = 0;
   const int length = XLookupString(event, buffer, sizeof(buffer), &symbol, NULL);
-  (void)length;
 
   if (symbol == XK_Return || symbol == XK_KP_Enter) {
     apply_config(ui);
@@ -253,26 +367,75 @@ static void handle_key(NsUi* ui, XKeyEvent* event) {
     ui->focused = ui->focused == 0 ? 1 : 0;
     redraw(ui);
   } else if (symbol == XK_BackSpace) {
-    char backspace[2] = {'\b', '\0'};
-    edit_field(ui, backspace);
+    edit_field(ui, '\b');
     redraw(ui);
   } else if (length > 0 && buffer[0] >= 32 && buffer[0] < 127) {
-    char text[2] = {buffer[0], '\0'};
-    edit_field(ui, text);
+    edit_field(ui, buffer[0]);
     redraw(ui);
   }
 }
 
-static void handle_button(NsUi* ui, XButtonEvent* event) {
+static bool in_rect(int x, int y, int rx, int ry, int rw, int rh) {
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+static void update_gain_from_x(NsUi* ui, int x) {
+  const float value = slider_value((float)x, 150, 330, -60.0f, 12.0f);
+  const float rounded = (float)((int)(value * 10.0f +
+                                      (value >= 0.0f ? 0.5f : -0.5f))) / 10.0f;
+  const float clamped = clamp_float(rounded, -60.0f, 12.0f);
+  if (clamped != ui->gain_db) {
+    ui->gain_db = clamped;
+    send_control(ui, UI_PORT_GAIN_DB, clamped);
+  }
+  redraw(ui);
+}
+
+static void update_buffer_from_x(NsUi* ui, int x) {
+  const float value = slider_value((float)x, 150, 330, 20.0f, 2000.0f);
+  const float rounded = (float)((int)(value + 0.5f));
+  const float clamped = clamp_float(rounded, 20.0f, 2000.0f);
+  if (clamped != ui->buffer_ms) {
+    ui->buffer_ms = clamped;
+    send_control(ui, UI_PORT_BUFFER_MS, clamped);
+  }
+  redraw(ui);
+}
+
+static void handle_button_press(NsUi* ui, XButtonEvent* event) {
   if (event->button != Button1) {
     return;
   }
-  if (event->y >= 10 && event->y < 36) {
+  if (in_rect(event->x, event->y, 142, 10, 406, 26)) {
     ui->focused = 0;
-  } else if (event->y >= 50 && event->y < 76) {
+    redraw(ui);
+  } else if (in_rect(event->x, event->y, 142, 48, 406, 26)) {
     ui->focused = 1;
+    redraw(ui);
+  } else if (in_rect(event->x, event->y, 140, 88, 356, 28)) {
+    ui->dragging = DRAG_GAIN;
+    update_gain_from_x(ui, event->x);
+  } else if (in_rect(event->x, event->y, 140, 120, 356, 28)) {
+    ui->dragging = DRAG_BUFFER;
+    update_buffer_from_x(ui, event->x);
+  } else if (in_rect(event->x, event->y, 12, 150, 86, 24)) {
+    ui->mute = !ui->mute;
+    send_control(ui, UI_PORT_MUTE, ui->mute ? 1.0f : 0.0f);
+    redraw(ui);
+  } else if (in_rect(event->x, event->y, 112, 150, 150, 24)) {
+    ui->auto_reconnect = !ui->auto_reconnect;
+    send_control(ui, UI_PORT_AUTO_RECONNECT,
+                 ui->auto_reconnect ? 1.0f : 0.0f);
+    redraw(ui);
   }
-  redraw(ui);
+}
+
+static void handle_motion(NsUi* ui, XMotionEvent* event) {
+  if (ui->dragging == DRAG_GAIN) {
+    update_gain_from_x(ui, event->x);
+  } else if (ui->dragging == DRAG_BUFFER) {
+    update_buffer_from_x(ui, event->x);
+  }
 }
 
 static void handle_config_atom(NsUi* ui,
@@ -333,7 +496,13 @@ static void pump_events(NsUi* ui) {
         handle_key(ui, &event.xkey);
         break;
       case ButtonPress:
-        handle_button(ui, &event.xbutton);
+        handle_button_press(ui, &event.xbutton);
+        break;
+      case ButtonRelease:
+        ui->dragging = DRAG_NONE;
+        break;
+      case MotionNotify:
+        handle_motion(ui, &event.xmotion);
         break;
       case ClientMessage:
         if ((Atom)event.xclient.data.l[0] == ui->wm_delete) {
@@ -372,6 +541,12 @@ static LV2UI_Handle ui_instantiate(const LV2UI_Descriptor*   descriptor,
   ui->controller = controller;
   ui->status = -1;
   ui->focused = 0;
+  ui->dragging = DRAG_NONE;
+  ui->buffer_ms = 200.0f;
+  ui->gain_db = 0.0f;
+  ui->mute = false;
+  ui->auto_reconnect = true;
+  ui->dropout_count = 0.0f;
 
   ui->atom_Sequence = ui->map->map(ui->map->handle, LV2_ATOM__Sequence);
   ui->atom_Object = ui->map->map(ui->map->handle, LV2_ATOM__Object);
@@ -440,6 +615,7 @@ static LV2UI_Handle ui_instantiate(const LV2UI_Descriptor*   descriptor,
   XStoreName(ui->display, ui->window, "Network Send");
   XSelectInput(ui->display, ui->window,
                ExposureMask | KeyPressMask | ButtonPressMask |
+                 ButtonReleaseMask | Button1MotionMask |
                  StructureNotifyMask);
 
   if (ui->resize) {
@@ -486,12 +662,40 @@ static void ui_port_event(LV2UI_Handle handle,
   }
   if (port_index == NS_CONFIG_OUT_PORT && format == ui->atom_eventTransfer) {
     handle_config_atom(ui, buffer_size, buffer);
-  } else if (port_index == 8 && format == 0 &&
-             buffer_size == sizeof(float)) {
-    const float value = *(const float*)buffer;
-    ui->status = (int)(value >= 0.0f ? value + 0.5f : value - 0.5f);
-    redraw(ui);
+    return;
   }
+  if (format != 0 || buffer_size != sizeof(float)) {
+    return;
+  }
+
+  const float value = *(const float*)buffer;
+  switch (port_index) {
+    case UI_PORT_BUFFER_MS:
+      if (ui->dragging != DRAG_BUFFER) {
+        ui->buffer_ms = clamp_float(value, 20.0f, 2000.0f);
+      }
+      break;
+    case UI_PORT_GAIN_DB:
+      if (ui->dragging != DRAG_GAIN) {
+        ui->gain_db = clamp_float(value, -60.0f, 12.0f);
+      }
+      break;
+    case UI_PORT_MUTE:
+      ui->mute = value >= 0.5f;
+      break;
+    case UI_PORT_AUTO_RECONNECT:
+      ui->auto_reconnect = value >= 0.5f;
+      break;
+    case UI_PORT_CONNECTION_STATUS:
+      ui->status = (int)(value >= 0.0f ? value + 0.5f : value - 0.5f);
+      break;
+    case UI_PORT_DROPOUT_COUNT:
+      ui->dropout_count = value;
+      break;
+    default:
+      return;
+  }
+  redraw(ui);
 }
 
 static int ui_idle(LV2UI_Handle handle) {
