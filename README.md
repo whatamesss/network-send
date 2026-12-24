@@ -188,14 +188,16 @@ A custom compiler can be selected in the usual Meson way, e.g.
    `gain_db`, `mute` or `buffer_ms` as needed and monitor `connection_status`
    and `dropout_count`.
 
-Network Send can be used individually on a single channel at a time, or
-inserted on multiple tracks/channels and selectively enabled (or bypassed) in
-Ardour to send only the desired channels to the remote side for remote
-multitracking. Bypassing/disabling an instance closes its connection and
-reports Disconnected. Note that PulseMPD accepts only one client at a time, so
-only one instance can be connected to it simultaneously; a PulseAudio/PipeWire
-server that allows multiple clients can accept multiple instances at once,
-with each instance carrying its own stereo stream.
+Network Send can be used on a single channel at a time, or on multiple channels
+with Ardour's routing and bypass controls used to choose which channels are
+enabled for remote multitracking—for example, enabling only selected channels
+going to the master bus.
+
+Bypassing or disabling an instance closes its connection and reports
+Disconnected. PulseMPD accepts only one client at a time, so only one instance
+can connect to it simultaneously; a PulseAudio/PipeWire server that allows
+multiple clients can accept several instances at once, each carrying its own
+stereo stream.
 
 ### If Network Send does not appear in Ardour
 
