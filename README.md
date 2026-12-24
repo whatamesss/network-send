@@ -131,12 +131,11 @@ meson install -C build-user
 4. Adjust `gain_db`, `mute`, or `buffer_ms` and monitor `connection_status`
    and `dropout_count`.
 
-Network Send can be used on one channel at a time, or on multiple channels
-with Ardour routing and bypass controls to choose which channels are sent
-remotely for multitracking. Bypassing or disabling an instance closes its
-connection and shows Disconnected. PulseMPD allows one client at a time;
-servers that allow multiple clients can accept multiple instances, each with
-its own stereo stream.
+Use Network Send on one channel at a time, or enable/bypass individual
+channel instances in Ardour to send selected channels for remote multitracking.
+Bypassing or disabling an instance closes its connection and shows Disconnected.
+PulseMPD allows one client at a time; servers that allow multiple clients can
+accept multiple instances, each with its own stereo stream.
 
 ### Plugin not appearing in Ardour
 
