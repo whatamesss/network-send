@@ -61,5 +61,6 @@ size_t ns_sender_get_server_address(const ns_sender* sender,
 ns_connection_status ns_sender_status(const ns_sender* sender);
 void                 ns_sender_set_auto_reconnect(ns_sender* sender,
                                                   bool       enabled);
+void                 ns_sender_set_enabled(ns_sender* sender, bool enabled);
 
 #endif /* NETWORK_SEND_SENDER_H */

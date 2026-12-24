@@ -130,6 +130,7 @@ typedef struct {
   float gain_db;
   float mute;
   float auto_reconnect;
+  float bypass;
   float connection_status;
   float dropout_count;
 
@@ -198,6 +199,7 @@ static void rig_init(Rig*            rig,
     rig->handle, 10, rig->config_in_data);
   rig->descriptor->connect_port(
     rig->handle, 11, rig->config_out_data);
+  rig->descriptor->connect_port(rig->handle, 12, &rig->bypass);
 }
 
 static void rig_cleanup(Rig* rig) {
@@ -256,6 +258,15 @@ static void test_passthrough_controls_and_dropouts(void) {
   rig_fill_input(&rig, 30);
   rig_run(&rig, 30);
   CHECK(rig.dropout_count == 2.0f);
+  CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
+  CHECK(memcmp(rig.out_r, rig.in_r, 30 * sizeof(float)) == 0);
+
+  /* Bypass stops queueing the network copy but preserves pass-through. */
+  rig.bypass = 1.0f;
+  rig_fill_input(&rig, 30);
+  rig_run(&rig, 30);
+  CHECK(rig.dropout_count == 2.0f);
+  CHECK(rig.connection_status == 0.0f);
   CHECK(memcmp(rig.out_l, rig.in_l, 30 * sizeof(float)) == 0);
   CHECK(memcmp(rig.out_r, rig.in_r, 30 * sizeof(float)) == 0);
 

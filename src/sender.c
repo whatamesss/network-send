@@ -47,6 +47,7 @@ struct ns_sender {
   pthread_cond_t  wake;
 
   _Atomic bool     stop;
+  _Atomic bool     enabled;
   _Atomic bool     auto_reconnect;
   _Atomic uint32_t status;
   _Atomic uint32_t config_generation;
@@ -87,6 +88,10 @@ static bool is_stopping(const ns_sender* sender) {
 
 static bool auto_reconnect_enabled(const ns_sender* sender) {
   return atomic_load_explicit(&sender->auto_reconnect, memory_order_relaxed);
+}
+
+static bool sender_enabled(const ns_sender* sender) {
+  return atomic_load_explicit(&sender->enabled, memory_order_relaxed);
 }
 
 static void set_status(ns_sender* sender, ns_connection_status status) {
@@ -327,7 +332,8 @@ static bool pump_until_ready(ns_sender*        sender,
                              bool              want_stream,
                              uint64_t          deadline) {
   pulse_attempt* state = &connection->state;
-  while (!is_stopping(sender) && config_generation(sender) == generation) {
+  while (!is_stopping(sender) && sender_enabled(sender) &&
+         config_generation(sender) == generation) {
     if (!pump_mainloop(connection)) {
       return false;
     }
@@ -468,7 +474,8 @@ static void stream_audio(ns_sender*        sender,
   (void)ns_ring_discard_pending(sender->ring);
   uint64_t seen_overruns = ns_ring_overruns(sender->ring);
 
-  while (!is_stopping(sender) && config_generation(sender) == generation) {
+  while (!is_stopping(sender) && sender_enabled(sender) &&
+         config_generation(sender) == generation) {
     if (!pump_mainloop(connection)) {
       return;
     }
@@ -571,6 +578,14 @@ static void* sender_thread(void* argument) {
   bool first_attempt = true;
 
   while (!is_stopping(sender)) {
+    if (!sender_enabled(sender)) {
+      set_status(sender, NS_STATUS_DISCONNECTED);
+      first_attempt = true;
+      backoff_ms = NS_BACKOFF_INITIAL_MS;
+      (void)sender_wait(sender, NS_WAIT_SLICE_MS);
+      continue;
+    }
+
     char sink_name[NS_SINK_NAME_MAX];
     char server_address[NS_SERVER_ADDRESS_MAX];
     const uint32_t generation =
@@ -591,7 +606,7 @@ static void* sender_thread(void* argument) {
       sender, &connection, sink_name, server_address, generation);
     first_attempt = false;
 
-    if (connected && !is_stopping(sender) &&
+    if (connected && !is_stopping(sender) && sender_enabled(sender) &&
         config_generation(sender) == generation) {
       set_status(sender, NS_STATUS_CONNECTED);
       backoff_ms = NS_BACKOFF_INITIAL_MS;
@@ -608,6 +623,12 @@ static void* sender_thread(void* argument) {
 
     if (is_stopping(sender)) {
       break;
+    }
+    if (!sender_enabled(sender)) {
+      set_status(sender, NS_STATUS_DISCONNECTED);
+      backoff_ms = NS_BACKOFF_INITIAL_MS;
+      first_attempt = true;
+      continue;
     }
 
     /* A sink change is an explicit request to reconnect, even when automatic
@@ -697,6 +718,7 @@ ns_sender* ns_sender_new(ns_ring*                 ring,
   sender->ring        = ring;
   sender->sample_rate = sample_rate;
   atomic_init(&sender->stop, false);
+  atomic_init(&sender->enabled, true);
   atomic_init(&sender->auto_reconnect, true);
   atomic_init(&sender->status, NS_STATUS_DISCONNECTED);
   atomic_init(&sender->config_generation, 1);
@@ -873,4 +895,11 @@ void ns_sender_set_auto_reconnect(ns_sender* sender, bool enabled) {
     return;
   }
   atomic_store_explicit(&sender->auto_reconnect, enabled, memory_order_relaxed);
+}
+
+void ns_sender_set_enabled(ns_sender* sender, bool enabled) {
+  if (!sender) {
+    return;
+  }
+  atomic_store_explicit(&sender->enabled, enabled, memory_order_relaxed);
 }

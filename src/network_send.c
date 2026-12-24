@@ -50,6 +50,7 @@ enum {
   PORT_DROPOUT_COUNT,
   PORT_CONFIG_IN,
   PORT_CONFIG_OUT,
+  PORT_BYPASS,
   PORT_COUNT
 };
 
@@ -68,11 +69,13 @@ typedef struct {
   const float* gain_db;
   const float* mute;
   const float* auto_reconnect;
+  const float* bypass;
   float*       connection_status;
   float*       dropout_count;
 
   const LV2_Atom_Sequence* config_in;
   LV2_Atom_Sequence*       config_out;
+  uint32_t                 config_out_capacity;
   LV2_URID_Map*            map;
   LV2_Atom_Forge           forge;
   bool                     atom_ready;
@@ -285,6 +288,9 @@ static void connect_port(LV2_Handle instance,
   case PORT_CONFIG_OUT:
     self->config_out = (LV2_Atom_Sequence*)data;
     break;
+  case PORT_BYPASS:
+    self->bypass = data;
+    break;
   default:
     break;
   }
@@ -357,11 +363,14 @@ static void process_config_in(ns_plugin* self) {
   }
 }
 
-static void send_config_out(ns_plugin* self) {
+static void send_config_out(ns_plugin* self, int status) {
   if (!self->atom_ready || !self->config_out) {
     return;
   }
-  const uint32_t capacity = self->config_out->atom.size;
+  if (self->config_out->atom.size > self->config_out_capacity) {
+    self->config_out_capacity = self->config_out->atom.size;
+  }
+  const uint32_t capacity = self->config_out_capacity;
   if (capacity < sizeof(LV2_Atom_Sequence) + 64) {
     return;
   }
@@ -373,15 +382,18 @@ static void send_config_out(ns_plugin* self) {
     return;
   }
 
-  if (!self->config_dirty) {
+  const bool send_config = self->config_dirty;
+  const bool status_changed = status != self->last_status_sent;
+  if (!send_config && !status_changed) {
     return;
   }
-  const int status = (int)ns_sender_status(self->sender);
 
   char host[NS_SERVER_ADDRESS_MAX];
   char sink[NS_SINK_NAME_MAX];
-  (void)ns_sender_get_server_address(self->sender, host, sizeof(host));
-  (void)ns_sender_get_sink_name(self->sender, sink, sizeof(sink));
+  if (send_config) {
+    (void)ns_sender_get_server_address(self->sender, host, sizeof(host));
+    (void)ns_sender_get_sink_name(self->sender, sink, sizeof(sink));
+  }
 
   lv2_atom_forge_frame_time(&self->forge, 0);
   LV2_Atom_Forge_Frame object_frame;
@@ -390,17 +402,20 @@ static void send_config_out(ns_plugin* self) {
   if (!ref) {
     return;
   }
-  lv2_atom_forge_key(&self->forge, self->config_host);
-  lv2_atom_forge_string(
-    &self->forge, host, (uint32_t)strlen(host));
-  lv2_atom_forge_key(&self->forge, self->config_sink);
-  lv2_atom_forge_string(
-    &self->forge, sink, (uint32_t)strlen(sink));
+  if (send_config) {
+    lv2_atom_forge_key(&self->forge, self->config_host);
+    lv2_atom_forge_string(
+      &self->forge, host, (uint32_t)strlen(host));
+    lv2_atom_forge_key(&self->forge, self->config_sink);
+    lv2_atom_forge_string(
+      &self->forge, sink, (uint32_t)strlen(sink));
+  }
   lv2_atom_forge_key(&self->forge, self->config_status);
   lv2_atom_forge_int(&self->forge, status);
   lv2_atom_forge_pop(&self->forge, &object_frame);
 
   self->config_dirty = false;
+  self->last_status_sent = status;
 }
 
 static void activate(LV2_Handle instance) {
@@ -421,6 +436,10 @@ static void activate(LV2_Handle instance) {
     ns_ring_set_capacity(
       self->ring, frames_for_ms(self->sample_rate, milliseconds));
   }
+
+  const float bypass =
+    finite_or(self->bypass ? *self->bypass : 0.0f, 0.0f);
+  ns_sender_set_enabled(self->sender, bypass < 0.5f);
 
   ns_ring_reset(self->ring);
   (void)ns_sender_start(self->sender);
@@ -446,6 +465,11 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
     finite_or(self->auto_reconnect ? *self->auto_reconnect : 1.0f, 1.0f);
   ns_sender_set_auto_reconnect(self->sender, reconnect >= 0.5f);
 
+  const float bypass =
+    finite_or(self->bypass ? *self->bypass : 0.0f, 0.0f);
+  const bool bypassed = bypass >= 0.5f;
+  ns_sender_set_enabled(self->sender, !bypassed);
+
   const float* const in_l  = self->audio_in_l;
   const float* const in_r  = self->audio_in_r;
   float* const       out_l = self->audio_out_l;
@@ -470,7 +494,7 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
 
   /* Queue the processed network copy.  Mute and gain affect only this copy. */
   const float mute = finite_or(self->mute ? *self->mute : 0.0f, 0.0f);
-  if (in_l && in_r && mute < 0.5f) {
+  if (in_l && in_r && mute < 0.5f && !bypassed) {
     const float gain_db = clamp_float(
       finite_or(self->gain_db ? *self->gain_db : NS_DEFAULT_GAIN_DB,
                 NS_DEFAULT_GAIN_DB),
@@ -480,18 +504,26 @@ static void run(LV2_Handle instance, uint32_t sample_count) {
     (void)ns_ring_push(self->ring, in_l, in_r, sample_count, gain);
   }
 
+  const int status = bypassed
+                       ? (int)NS_STATUS_DISCONNECTED
+                       : (int)ns_sender_status(self->sender);
   if (self->connection_status) {
-    *self->connection_status = (float)ns_sender_status(self->sender);
+    *self->connection_status = (float)status;
   }
   if (self->dropout_count) {
     *self->dropout_count = (float)ns_ring_overruns(self->ring);
   }
-  send_config_out(self);
+  send_config_out(self, status);
 }
 
 static void deactivate(LV2_Handle instance) {
   ns_plugin* self = instance;
   ns_sender_stop(self->sender);
+  if (self->connection_status) {
+    *self->connection_status = (float)NS_STATUS_DISCONNECTED;
+  }
+  self->last_status_sent = -1;
+  send_config_out(self, (int)NS_STATUS_DISCONNECTED);
 }
 
 static void cleanup(LV2_Handle instance) {

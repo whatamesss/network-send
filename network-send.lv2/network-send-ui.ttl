@@ -11,4 +11,10 @@
         ui:plugin <urn:whatamesss:lv2:network-send> ;
         lv2:symbol "config_out" ;
         ui:protocol <http://lv2plug.in/ns/ext/atom#eventTransfer> ;
+    ] , [
+        ui:plugin <urn:whatamesss:lv2:network-send> ;
+        lv2:symbol "connection_status" ;
+    ] , [
+        ui:plugin <urn:whatamesss:lv2:network-send> ;
+        lv2:symbol "dropout_count" ;
     ] .

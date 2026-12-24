@@ -40,6 +40,7 @@ toggles, connection status/warnings, and the dropout counter.
 | `gain_db` | -60 to +12 dB | 0 dB | Applied to the network copy before queueing. |
 | `mute` | 0/1 | 0 | Mutes the network copy only. |
 | `auto_reconnect` | 0/1 | 1 | Retry failed connections using backoff (500 ms doubling to 5 s). |
+| `bypass` | 0/1 | 0 | Host bypass switch (`param:bypass`). When set, the network copy stops, the connection is closed, and the status becomes Disconnected; local pass-through is unaffected. |
 | `connection_status` | 0–4 (output) | — | See status values below. |
 | `dropout_count` | integer (output) | — | Ring overflow events since activation. |
 
@@ -47,7 +48,7 @@ toggles, connection status/warnings, and the dropout counter.
 
 | Value | Label | Meaning |
 | --- | --- | --- |
-| 0 | Disconnected | Sender thread is not running (before activation or after deactivation). |
+| 0 | Disconnected | Sender is disabled, bypassed, or not running (before activation or after deactivation). |
 | 1 | Connecting | Initial connection attempt in progress. |
 | 2 | Connected | Stream is ready and receiving audio. |
 | 3 | Reconnecting | Previous connection failed; waiting or retrying with backoff. |
